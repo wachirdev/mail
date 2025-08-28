@@ -8,6 +8,7 @@ use crate::{
     models::{Template, ApiResponse},
     utils::errors::AppError,
 };
+use sqlx::Arguments;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemplateStats {

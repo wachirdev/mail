@@ -21,6 +21,10 @@ pub struct EmailJob {
     pub text_content: Option<String>,
     pub from_name: String,
     pub from_email: String,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub company: Option<String>,
+    pub job_title: Option<String>,
     pub retry_count: u32,
     pub max_retries: u32,
 }
@@ -92,6 +96,10 @@ impl QueueService {
                 text_content: campaign.text_content.clone(),
                 from_name: campaign.from_name.clone(),
                 from_email: campaign.from_email.clone(),
+                first_name: contact.first_name,
+                last_name: contact.last_name,
+                company: contact.company,
+                job_title: contact.job_title,
                 retry_count: 0,
                 max_retries: 3,
             };
@@ -181,6 +189,10 @@ impl QueueService {
                 text_content: campaign.text_content.clone(),
                 from_name: campaign.from_name.clone(),
                 from_email: campaign.from_email.clone(),
+                first_name: contact.first_name.clone(),
+                last_name: contact.last_name.clone(),
+                company: contact.company.clone(),
+                job_title: contact.job_title.clone(),
                 retry_count: 0,
                 max_retries: 3,
             };

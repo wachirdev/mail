@@ -76,10 +76,14 @@ pub enum UserRole {
     AdminTier1,
     #[serde(rename = "organization_admin")]
     OrganizationAdmin,
+    #[serde(rename = "user")]
+    User,
     #[serde(rename = "marketer")]
     Marketer,
     #[serde(rename = "viewer")]
     Viewer,
+    #[serde(rename = "none")]
+    None,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type)]
@@ -131,6 +135,7 @@ pub struct CreateCampaignRequest {
     pub html_content: String,
     pub text_content: Option<String>,
     pub contact_list_ids: Vec<String>,
+    pub template_id: Option<Uuid>,
     pub scheduled_at: Option<String>,
     pub is_draft: bool,
 }
@@ -174,6 +179,8 @@ pub struct Campaign {
     pub from_email: String,
     pub html_content: String,
     pub text_content: Option<String>,
+    pub contact_list_ids: Vec<String>,
+    pub template_id: Option<Uuid>,
     pub status: CampaignStatus,
     pub scheduled_at: Option<DateTime<Utc>>,
     pub sent_at: Option<DateTime<Utc>>,
@@ -187,6 +194,12 @@ pub struct Campaign {
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl std::fmt::Display for Campaign {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Campaign(id={}, name={})", self.id, self.name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, sqlx::Type)]
@@ -204,6 +217,20 @@ pub enum CampaignStatus {
     Paused,
     #[serde(rename = "cancelled")]
     Cancelled,
+}
+
+impl std::fmt::Display for CampaignStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let status_str = match self {
+            CampaignStatus::Draft => "draft",
+            CampaignStatus::Scheduled => "scheduled",
+            CampaignStatus::Sending => "sending",
+            CampaignStatus::Sent => "sent",
+            CampaignStatus::Paused => "paused",
+            CampaignStatus::Cancelled => "cancelled",
+        };
+        write!(f, "{}", status_str)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]

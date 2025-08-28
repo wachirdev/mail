@@ -16,12 +16,18 @@ use crate::{
         template::*,
         organization::*,
         admin::*,
+        analytics::*,
         health_handler,
         smtp_test_handler,
+        track_open_handler,
+        track_click_handler,
+        unsubscribe_handler,
     },
     middleware::auth::auth_middleware,
     services::smtp::SmtpService,
     services::queue::QueueService,
+    services::contact::ContactService,
+    services::campaign::CampaignService,
 };
 use std::sync::Arc;
 
@@ -31,6 +37,8 @@ pub fn create_router(
     config: AppConfig,
     smtp_service: Arc<SmtpService>,
     queue_service: Arc<QueueService>,
+    contact_service: Arc<ContactService>,
+    campaign_service: Arc<CampaignService>,
 ) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(
@@ -50,6 +58,8 @@ pub fn create_router(
         config: config.clone(),
         smtp_service: smtp_service.clone(),
         queue_service: queue_service.clone(),
+        contact_service: contact_service.clone(),
+        campaign_service: campaign_service.clone(),
     };
 
     // Public routes
@@ -71,6 +81,11 @@ pub fn create_router(
         .route("/campaigns/:id", get(get_campaign_handler))
         .route("/campaigns/:id", axum::routing::put(update_campaign_handler))
         .route("/campaigns/:id", axum::routing::delete(delete_campaign_handler))
+        .route("/campaigns/:id/send", axum::routing::post(send_campaign_handler))
+        .route("/campaigns/:id/pause", axum::routing::post(pause_campaign_handler))
+        .route("/campaigns/:id/resume", axum::routing::post(resume_campaign_handler))
+        .route("/campaigns/:id/duplicate", axum::routing::post(duplicate_campaign_handler))
+        .route("/campaigns/:id/ab-test", axum::routing::post(create_ab_test_handler))
         // Contacts
         .route("/contacts", get(list_contacts_handler))
         .route("/contacts", axum::routing::post(create_contact_handler))
@@ -83,6 +98,12 @@ pub fn create_router(
         .route("/contact-lists/:id", get(get_contact_list_handler))
         .route("/contact-lists/:id", axum::routing::put(update_contact_list_handler))
         .route("/contact-lists/:id", axum::routing::delete(delete_contact_list_handler))
+        // Contact import/export
+        .route("/contacts/import", axum::routing::post(import_contacts_handler))
+        .route("/contacts/export", get(export_contacts_handler))
+        .route("/contacts/stats", get(contact_stats_handler))
+        .route("/contacts/segment", axum::routing::post(segment_contacts_handler))
+        .route("/contacts/bulk-update", axum::routing::put(bulk_update_contacts_handler))
         // Templates
         .route("/templates", get(list_templates_handler))
         .route("/templates", axum::routing::post(create_template_handler))
@@ -95,6 +116,13 @@ pub fn create_router(
         .route("/organizations/:id", axum::routing::put(update_organization_handler))
         .route("/organizations/:id/users", get(get_organization_users_handler))
         .route("/organizations/:id/users", axum::routing::post(create_organization_user_handler))
+        // Analytics
+        .route("/analytics/overview", get(overview_handler))
+        .route("/analytics/campaigns/:id", get(campaign_analytics_handler))
+        // Email tracking
+        .route("/track/open/:campaign_id/:contact_id", get(track_open_handler))
+        .route("/track/click/:campaign_id/:contact_id", get(track_click_handler))
+        .route("/unsubscribe/:contact_id/:token", get(unsubscribe_handler))
         // Admin
         .route("/admin/organizations", get(list_organizations_handler))
         .route("/admin/organizations/:id/impersonate", axum::routing::post(impersonate_organization_handler))
@@ -120,4 +148,6 @@ pub struct AppState {
     pub config: AppConfig,
     pub smtp_service: Arc<SmtpService>,
     pub queue_service: Arc<QueueService>,
+    pub contact_service: Arc<ContactService>,
+    pub campaign_service: Arc<CampaignService>,
 }

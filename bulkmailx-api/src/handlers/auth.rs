@@ -18,6 +18,7 @@ use sqlx::Arguments;
 use axum_extra::TypedHeader;
 use axum_extra::headers::{Authorization, authorization::Bearer};
 use jsonwebtoken::{decode, DecodingKey, Validation};
+use uuid::Uuid;
 
 pub async fn login_handler(
     State(state): State<AppState>,
@@ -60,7 +61,7 @@ pub async fn login_handler(
     args.add(user_uuid);
 
     let user: User = state.database
-        .fetch_one_in_schema(
+        .fetch_one_in_schema_with_args(
             &schema_name,
             "SELECT * FROM users WHERE id = $1",
             args,
@@ -118,10 +119,64 @@ pub async fn register_handler(
         Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     }
 
-    // Determine organization ID - for now, require it to be provided
-    let organization_id = match &register_req.organization_id {
-        Some(org_id) => org_id.clone(),
+    // Determine organization ID: allow UUID, domain, schema_name, or name
+    let organization_input = match &register_req.organization_id {
+        Some(org) => org.clone(),
         None => return Err(StatusCode::BAD_REQUEST),
+    };
+
+    // Resolve to a valid organization UUID string, or create the org if not found
+    let organization_id = if Uuid::parse_str(&organization_input).is_ok() {
+        organization_input
+    } else {
+        // Try lookup by domain, schema_name, or name
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM system.organizations WHERE domain = $1 OR schema_name = $1 OR name = $1 LIMIT 1"
+        )
+        .bind(&organization_input)
+        .fetch_optional(&state.database.pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        if let Some(id) = found { id.to_string() } else {
+            // Create organization on-the-fly for self-serve signup
+            // Derive domain: use input if it looks like a domain, else <slug>.bulkmailx.local
+            fn slugify(s: &str) -> String {
+                let mut out = String::with_capacity(s.len());
+                for ch in s.chars() {
+                    if ch.is_ascii_alphanumeric() { out.push(ch.to_ascii_lowercase()); }
+                    else { out.push('-'); }
+                }
+                // collapse repeated '-'
+                let mut collapsed = String::with_capacity(out.len());
+                let mut prev_dash = false;
+                for ch in out.chars() {
+                    if ch == '-' { if !prev_dash { collapsed.push(ch); prev_dash = true; } }
+                    else { collapsed.push(ch); prev_dash = false; }
+                }
+                collapsed.trim_matches('-').to_string()
+            }
+
+            let looks_like_domain = organization_input.contains('.') && !organization_input.contains(' ');
+            let domain = if looks_like_domain {
+                organization_input.to_lowercase()
+            } else {
+                format!("{}.bulkmailx.local", slugify(&organization_input))
+            };
+
+            // Use a neutral admin email so we don't conflict with the registering user in org schema
+            let admin_email = format!("admin@{}", domain);
+            let admin_first = Some("Admin");
+            let admin_last = Some("User");
+
+            let created_org_id = state
+                .database
+                .create_organization(&organization_input, &domain, &admin_email, admin_first, admin_last)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+            created_org_id
+        }
     };
 
     // Validate organization exists
@@ -172,7 +227,7 @@ pub async fn register_handler(
     let mut user_args = sqlx::postgres::PgArguments::default();
     user_args.add(user_uuid);
 
-    let user: User = state.database.fetch_one_in_schema(
+    let user: User = state.database.fetch_one_in_schema_with_args(
         &schema_name,
         "SELECT * FROM users WHERE id = $1",
         user_args,

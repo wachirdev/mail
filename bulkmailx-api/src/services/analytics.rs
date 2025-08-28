@@ -7,6 +7,7 @@ use crate::{
     database::Database,
     utils::errors::AppError,
 };
+use sqlx::Arguments;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalyticsEvent {
@@ -87,6 +88,80 @@ impl AnalyticsService {
 
         // Update campaign metrics based on event type
         self.update_campaign_metrics(campaign_id, event_type, organization_id).await?;
+
+        Ok(())
+    }
+
+    /// Update aggregate counters on campaign for the given event type
+    pub async fn update_campaign_metrics(
+        &self,
+        campaign_id: Uuid,
+        event_type: &str,
+        organization_id: &str,
+    ) -> Result<(), AppError> {
+        let schema_name = self
+            .database
+            .get_schema_for_organization(organization_id)
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to get schema: {}", e)))?;
+
+        let (query, mut args) = match event_type {
+            "opened" => {
+                let mut args = sqlx::postgres::PgArguments::default();
+                args.add(campaign_id);
+                (
+                    "UPDATE campaigns SET opened_count = opened_count + 1, updated_at = NOW() WHERE id = $1",
+                    args,
+                )
+            }
+            "clicked" => {
+                let mut args = sqlx::postgres::PgArguments::default();
+                args.add(campaign_id);
+                (
+                    "UPDATE campaigns SET clicked_count = clicked_count + 1, updated_at = NOW() WHERE id = $1",
+                    args,
+                )
+            }
+            "bounced" => {
+                let mut args = sqlx::postgres::PgArguments::default();
+                args.add(campaign_id);
+                (
+                    "UPDATE campaigns SET bounced_count = bounced_count + 1, updated_at = NOW() WHERE id = $1",
+                    args,
+                )
+            }
+            "complained" => {
+                let mut args = sqlx::postgres::PgArguments::default();
+                args.add(campaign_id);
+                (
+                    "UPDATE campaigns SET complained_count = complained_count + 1, updated_at = NOW() WHERE id = $1",
+                    args,
+                )
+            }
+            "unsubscribed" => {
+                let mut args = sqlx::postgres::PgArguments::default();
+                args.add(campaign_id);
+                (
+                    "UPDATE campaigns SET unsubscribed_count = unsubscribed_count + 1, updated_at = NOW() WHERE id = $1",
+                    args,
+                )
+            }
+            _ => {
+                // Unknown event type; no-op
+                let mut args = sqlx::postgres::PgArguments::default();
+                args.add(campaign_id);
+                (
+                    "UPDATE campaigns SET updated_at = NOW() WHERE id = $1",
+                    args,
+                )
+            }
+        };
+
+        self
+            .database
+            .execute_in_schema_with_args(&schema_name, query, args)
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to update campaign metrics: {}", e)))?;
 
         Ok(())
     }

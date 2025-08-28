@@ -3,6 +3,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use axum_extra::extract::Multipart;
 use serde::Deserialize;
 use uuid::Uuid;
 use validator::Validate;
@@ -193,6 +194,257 @@ pub async fn get_contact_handler(
         .map_err(|_| StatusCode::NOT_FOUND)?;
 
     Ok(Json(ApiResponse::success(contact)))
+}
+
+// Contact management handlers
+pub async fn import_contacts_handler(
+    State(state): State<AppState>,
+    authenticated_user: AuthenticatedUser,
+    mut multipart: Multipart,
+) -> Result<Json<ApiResponse<serde_json::Value>>, StatusCode> {
+    if !authenticated_user.can_manage_contacts() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let mut csv_data = Vec::new();
+    let mut list_id: Option<Uuid> = None;
+    let mut skip_duplicates = false;
+    let mut update_existing = false;
+
+    while let Some(field) = multipart.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        let name = field.name().unwrap_or("").to_string();
+
+        match name.as_str() {
+            "csv_file" => {
+                csv_data = field.bytes().await.unwrap_or_default().to_vec();
+            }
+            "list_id" => {
+                match field.text().await {
+                    Ok(text) => {
+                        if let Ok(uuid) = uuid::Uuid::parse_str(&text) {
+                            list_id = Some(uuid);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            "skip_duplicates" => {
+                match field.text().await {
+                    Ok(text) => skip_duplicates = text == "true",
+                    Err(_) => {}
+                }
+            }
+            "update_existing" => {
+                match field.text().await {
+                    Ok(text) => update_existing = text == "true",
+                    Err(_) => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if csv_data.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let options = crate::services::contact::ImportOptions {
+        skip_duplicates,
+        update_existing,
+    };
+
+    let import_options = crate::services::contact::ContactImportOptions {
+        skip_duplicates: options.skip_duplicates,
+        update_existing: options.update_existing,
+        custom_fields: Some(std::collections::HashMap::new()),
+        list_id: None,
+        tags: Some(vec![]),
+    };
+
+    match state.contact_service.import_contacts_csv(
+        &csv_data,
+        import_options,
+        &authenticated_user.organization.id.to_string(),
+        authenticated_user.user.id
+    ).await {
+        Ok(result) => {
+            let response = serde_json::json!({
+                "total_processed": result.total_processed,
+                "successfully_imported": result.successfully_imported,
+                "duplicates_skipped": result.duplicates_skipped,
+                "errors": result.errors,
+                "invalid_emails": result.invalid_emails
+            });
+            Ok(Json(ApiResponse::success(response)))
+        }
+        Err(e) => {
+            let error_response = serde_json::json!({
+                "error": e.to_string()
+            });
+            Ok(Json(ApiResponse::error(error_response.to_string())))
+        }
+    }
+}
+
+pub async fn export_contacts_handler(
+    State(state): State<AppState>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+    authenticated_user: AuthenticatedUser,
+) -> Result<axum::response::Response, StatusCode> {
+    if !authenticated_user.can_manage_contacts() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let list_id = params.get("list_id")
+        .and_then(|s| uuid::Uuid::parse_str(s).ok());
+    let status = params.get("status").cloned();
+
+    match state.contact_service.export_contacts_csv(
+        &authenticated_user.organization.id.to_string(),
+        list_id,
+        status
+    ).await {
+        Ok(csv_data) => {
+            let response = axum::response::Response::builder()
+                .header("Content-Type", "text/csv")
+                .header("Content-Disposition", "attachment; filename=\"contacts.csv\"")
+                .body(axum::body::Body::from(csv_data))
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok(response)
+        }
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+pub async fn contact_stats_handler(
+    State(state): State<AppState>,
+    authenticated_user: AuthenticatedUser,
+) -> Result<Json<ApiResponse<serde_json::Value>>, StatusCode> {
+    if !authenticated_user.can_view_contacts() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    match state.contact_service.get_contact_stats(&authenticated_user.organization.id.to_string()).await {
+        Ok(stats) => {
+            let response = serde_json::json!({
+                "total_contacts": stats.total_contacts,
+                "active_contacts": stats.active_contacts,
+                "unsubscribed_contacts": stats.unsubscribed_contacts,
+                "bounced_contacts": stats.bounced_contacts,
+                "total_lists": stats.total_lists
+            });
+            Ok(Json(ApiResponse::success(response)))
+        }
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+pub async fn segment_contacts_handler(
+    State(state): State<AppState>,
+    authenticated_user: AuthenticatedUser,
+    Json(segment_req): Json<serde_json::Value>,
+) -> Result<Json<ApiResponse<serde_json::Value>>, StatusCode> {
+    if !authenticated_user.can_manage_contacts() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    // Extract segmentation criteria from request (aligned with ContactSegmentationCriteria)
+    let criteria = crate::services::contact::ContactSegmentationCriteria {
+        status: segment_req
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        list_id: segment_req
+            .get("list_id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok()),
+        tag: segment_req
+            .get("tag")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                // fallback: first element of `tags` array if provided
+                segment_req
+                    .get("tags")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            }),
+        custom_field: segment_req
+            .get("custom_field")
+            .and_then(|v| v.as_object())
+            .and_then(|obj| obj.iter().next().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))),
+        subscribed_after: segment_req
+            .get("subscribed_after")
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc)),
+        subscribed_before: segment_req
+            .get("subscribed_before")
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc)),
+    };
+
+    match state
+        .contact_service
+        .segment_contacts(&authenticated_user.organization.id.to_string(), criteria)
+        .await
+    {
+        Ok(contacts) => {
+            let response = serde_json::json!({
+                "total_contacts": contacts.len(),
+                "contacts": contacts
+            });
+            Ok(Json(ApiResponse::success(response)))
+        }
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+pub async fn bulk_update_contacts_handler(
+    State(state): State<AppState>,
+    authenticated_user: AuthenticatedUser,
+    Json(update_req): Json<serde_json::Value>,
+) -> Result<Json<ApiResponse<serde_json::Value>>, StatusCode> {
+    if !authenticated_user.can_manage_contacts() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    // Extract update criteria and new values
+    let contact_ids: Vec<uuid::Uuid> = update_req.get("contact_ids")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter_map(|s| uuid::Uuid::parse_str(s).ok())
+                .collect::<Vec<uuid::Uuid>>()
+        })
+        .unwrap_or_default();
+
+    let updates = crate::services::contact::ContactUpdate {
+        status: update_req.get("status").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        tags: update_req.get("tags").and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).collect()),
+        custom_fields: update_req.get("custom_fields").cloned(),
+    };
+
+    match state.contact_service.bulk_update_contacts(
+        &contact_ids,
+        updates,
+        &authenticated_user.organization.id.to_string()
+    ).await {
+        Ok(updated_count) => {
+            let response = serde_json::json!({
+                "message": format!("Successfully updated {} contacts", updated_count),
+                "updated_count": updated_count
+            });
+            Ok(Json(ApiResponse::success(response)))
+        }
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR)
+    }
 }
 
 pub async fn update_contact_handler(

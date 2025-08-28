@@ -15,6 +15,8 @@ use crate::{
     database::Database,
     services::smtp::{SmtpService, SmtpConfig},
     services::queue::QueueService,
+    services::contact::ContactService,
+    services::campaign::CampaignService,
     routes::create_router,
 };
 
@@ -46,14 +48,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Initialize SMTP service
     let smtp_config = SmtpConfig {
-        host: std::env::var("SMTP_HOST").unwrap_or_else(|_| "mailcow-postfix".to_string()),
+        host: std::env::var("SMTP_HOST").unwrap_or_else(|_| "mailhog".to_string()),
         port: std::env::var("SMTP_PORT")
-            .unwrap_or_else(|_| "587".to_string())
+            .unwrap_or_else(|_| "1025".to_string())
             .parse()
-            .unwrap_or(587),
-        username: std::env::var("SMTP_USERNAME").ok(),
+            .unwrap_or(1025),
+        username: std::env::var("SMTP_USERNAME").ok(), // No auth needed for MailHog
         password: std::env::var("SMTP_PASSWORD").ok(),
-        encryption: crate::services::smtp::SmtpEncryption::StartTls,
+        encryption: crate::services::smtp::SmtpEncryption::None, // No encryption for MailHog
         from_email: std::env::var("SMTP_FROM_EMAIL").unwrap_or_else(|_| "noreply@bulkmailx.local".to_string()),
         from_name: std::env::var("SMTP_FROM_NAME").unwrap_or_else(|_| "BulkMailX".to_string()),
     };
@@ -78,6 +80,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("Failed to start background workers: {}", e);
     }
 
+    // Initialize contact service
+    let contact_service = Arc::new(ContactService::new(database.clone()));
+    tracing::info!("Contact service initialized");
+
+    // Initialize campaign service
+    let campaign_service = Arc::new(CampaignService::new(database.clone()));
+    tracing::info!("Campaign service initialized");
+
     // Create the application router
     let app = create_router(
         database,
@@ -85,6 +95,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.clone(),
         smtp_service,
         queue_service,
+        contact_service,
+        campaign_service,
     );
 
     // Create the TCP listener

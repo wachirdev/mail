@@ -1,6 +1,10 @@
 -- BulkMailX Multi-Tenant Database Initialization
 -- This script sets up the foundation for organization-specific schemas
 
+-- Required extensions
+CREATE EXTENSION IF NOT EXISTS pgcrypto; -- for gen_random_uuid()
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; -- optional UUID tools
+
 -- Create the global system schema for cross-organization data
 CREATE SCHEMA IF NOT EXISTS system;
 

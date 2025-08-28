@@ -15,6 +15,7 @@ use lettre::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tracing::{info, warn, error};
+use sqlx::Arguments;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmtpConfig {
@@ -271,6 +272,121 @@ impl SmtpService {
         }
 
         results
+    }
+
+    /// Track email events (opens, clicks, etc.)
+    pub async fn track_email_event(
+        &self,
+        campaign_id: Uuid,
+        contact_id: Uuid,
+        event_type: &str,
+        metadata: Option<serde_json::Value>,
+        database: &Database,
+        schema: &str,
+    ) -> Result<(), AppError> {
+        use chrono::Utc;
+
+        let event_id = Uuid::new_v4();
+        let occurred_at = Utc::now();
+
+        // Insert event into database
+        let mut args = sqlx::postgres::PgArguments::default();
+        args.add(event_id);
+        args.add(campaign_id);
+        args.add(contact_id);
+        args.add(event_type);
+        args.add(occurred_at);
+        args.add(&metadata);
+
+        database
+            .execute_in_schema_with_args(
+                schema,
+                "INSERT INTO email_events (id, campaign_id, contact_id, event_type, occurred_at, metadata)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                args,
+            )
+            .await
+            .map_err(|e| AppError::Database(sqlx::Error::Protocol(e.to_string())))?;
+
+        // Update campaign metrics
+        self.update_campaign_metrics(campaign_id, event_type, database, schema).await?;
+
+        Ok(())
+    }
+
+    /// Update campaign metrics based on events
+    async fn update_campaign_metrics(
+        &self,
+        campaign_id: Uuid,
+        event_type: &str,
+        database: &Database,
+        schema: &str,
+    ) -> Result<(), AppError> {
+        let metric_column = match event_type {
+            "opened" => "opens_count",
+            "clicked" => "clicks_count",
+            "bounced" => "bounces_count",
+            _ => return Ok(()), // Ignore unknown event types
+        };
+
+        let query = format!(
+            "UPDATE campaigns SET {} = {} + 1 WHERE id = $1",
+            metric_column, metric_column
+        );
+
+        let mut args = sqlx::postgres::PgArguments::default();
+        args.add(campaign_id);
+
+        database
+            .execute_in_schema_with_args(schema, &query, args)
+            .await
+            .map_err(|e| AppError::Database(sqlx::Error::Protocol(e.to_string())))?;
+
+        Ok(())
+    }
+
+    /// Validate unsubscribe token
+    pub fn validate_unsubscribe_token(&self, token: &str, contact_id: Uuid, campaign_id: Uuid) -> bool {
+        let expected_token = self.generate_unsubscribe_token(&contact_id, &campaign_id);
+        expected_token == token
+    }
+
+    /// Process contact unsubscribe
+    pub async fn unsubscribe_contact(
+        &self,
+        contact_id: Uuid,
+        campaign_id: Uuid,
+        database: &Database,
+        schema: &str,
+    ) -> Result<(), AppError> {
+        use chrono::Utc;
+
+        // Update contact status to unsubscribed
+        let mut args = sqlx::postgres::PgArguments::default();
+        args.add("unsubscribed"); // ContactStatus::Unsubscribed as string
+        args.add(Utc::now());
+        args.add(contact_id);
+
+        database
+            .execute_in_schema_with_args(
+                schema,
+                "UPDATE contacts SET status = $1, unsubscribed_at = $2 WHERE id = $3",
+                args,
+            )
+            .await
+            .map_err(|e| AppError::Database(sqlx::Error::Protocol(e.to_string())))?;
+
+        // Log unsubscribe event
+        self.track_email_event(
+            campaign_id,
+            contact_id,
+            "unsubscribed",
+            None,
+            database,
+            schema,
+        ).await?;
+
+        Ok(())
     }
 
     /// Generate unsubscribe token

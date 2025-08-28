@@ -49,6 +49,18 @@ impl AuthenticatedUser {
     pub fn can_create_campaigns(&self) -> bool {
         !matches!(self.claims.role, UserRole::Viewer)
     }
+
+    pub fn can_manage_campaigns(&self) -> bool {
+        matches!(self.claims.role, UserRole::SuperAdmin | UserRole::AdminTier1 | UserRole::OrganizationAdmin | UserRole::User)
+    }
+
+    pub fn can_manage_contacts(&self) -> bool {
+        matches!(self.claims.role, UserRole::SuperAdmin | UserRole::AdminTier1 | UserRole::OrganizationAdmin | UserRole::User)
+    }
+
+    pub fn can_view_contacts(&self) -> bool {
+        !matches!(self.claims.role, UserRole::None)
+    }
 }
 
 pub async fn auth_middleware(
@@ -111,7 +123,7 @@ pub async fn auth_middleware(
     args.add(user_uuid);
 
     let user: User = state.database
-        .fetch_one_in_schema(
+        .fetch_one_in_schema_with_args(
             &schema_name,
             "SELECT * FROM users WHERE id = $1",
             args,

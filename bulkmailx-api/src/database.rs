@@ -69,17 +69,24 @@ impl Database {
         schema_name: &str,
         query: &str,
         _params: T,
-    ) -> Result<sqlx::postgres::PgQueryResult>
-    {
-        let full_query = format!("SET search_path TO {}, public; {}", schema_name, query);
+    ) -> Result<sqlx::postgres::PgQueryResult> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("Failed to begin transaction")?;
 
-        let query = sqlx::query(&full_query);
-        // Note: bind_arguments is not available in sqlx 0.7, using individual bind calls instead
-        // For now, we'll implement this differently
-        let result = query.execute(&self.pool)
+        sqlx::query(&format!("SET LOCAL search_path TO {}, public", schema_name))
+            .execute(&mut *tx)
+            .await
+            .context("Failed to set search_path")?;
+
+        let result = sqlx::query(query)
+            .execute(&mut *tx)
             .await
             .context(format!("Failed to execute query in schema {}", schema_name))?;
 
+        tx.commit().await.context("Failed to commit transaction")?;
         Ok(result)
     }
 
@@ -120,12 +127,23 @@ impl Database {
     where
         U: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
     {
-        let full_query = format!("SET search_path TO {}, public; {}", schema_name, query);
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("Failed to begin transaction")?;
 
-        let result = sqlx::query_as::<_, U>(&full_query)
-            .fetch_one(&self.pool)
+        sqlx::query(&format!("SET LOCAL search_path TO {}, public", schema_name))
+            .execute(&mut *tx)
+            .await
+            .context("Failed to set search_path")?;
+
+        let result = sqlx::query_as::<_, U>(query)
+            .fetch_one(&mut *tx)
             .await
             .context(format!("Failed to fetch one row in schema {}: {}", schema_name, query))?;
+
+        tx.commit().await.context("Failed to commit transaction")?;
 
         Ok(result)
     }
@@ -170,12 +188,23 @@ impl Database {
     where
         U: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
     {
-        let full_query = format!("SET search_path TO {}, public; {}", schema_name, query);
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("Failed to begin transaction")?;
 
-        let results = sqlx::query_as::<_, U>(&full_query)
-            .fetch_all(&self.pool)
+        sqlx::query(&format!("SET LOCAL search_path TO {}, public", schema_name))
+            .execute(&mut *tx)
+            .await
+            .context("Failed to set search_path")?;
+
+        let results = sqlx::query_as::<_, U>(query)
+            .fetch_all(&mut *tx)
             .await
             .context(format!("Failed to fetch all rows in schema {}: {}", schema_name, query))?;
+
+        tx.commit().await.context("Failed to commit transaction")?;
 
         Ok(results)
     }
@@ -208,6 +237,67 @@ impl Database {
 
         tx.commit().await.context("Failed to commit transaction")?;
         Ok(results)
+    }
+
+    /// Query an optional row in a specific organization schema
+    pub async fn fetch_optional_in_schema<T, U>(
+        &self,
+        schema_name: &str,
+        query: &str,
+        _params: T,
+    ) -> Result<Option<U>>
+    where
+        U: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+    {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("Failed to begin transaction")?;
+
+        sqlx::query(&format!("SET LOCAL search_path TO {}, public", schema_name))
+            .execute(&mut *tx)
+            .await
+            .context("Failed to set search_path")?;
+
+        let result = sqlx::query_as::<_, U>(query)
+            .fetch_optional(&mut *tx)
+            .await
+            .context(format!("Failed to fetch optional row in schema {}: {}", schema_name, query))?;
+
+        tx.commit().await.context("Failed to commit transaction")?;
+
+        Ok(result)
+    }
+
+    /// Fetch an optional row with PgArguments
+    pub async fn fetch_optional_in_schema_with_args<U>(
+        &self,
+        schema_name: &str,
+        query: &str,
+        args: sqlx::postgres::PgArguments,
+    ) -> Result<Option<U>>
+    where
+        U: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+    {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("Failed to begin transaction")?;
+
+        sqlx::query(&format!("SET LOCAL search_path TO {}, public", schema_name))
+            .execute(&mut *tx)
+            .await
+            .context("Failed to set search_path")?;
+
+        let result = sqlx::query_as_with::<_, U, _>(query, args)
+            .fetch_optional(&mut *tx)
+            .await
+            .context(format!("Failed to fetch optional row in schema {}: {}", schema_name, query))?;
+
+        tx.commit().await.context("Failed to commit transaction")?;
+        Ok(result)
     }
 
     /// Create a new organization with its own schema
