@@ -29,8 +29,11 @@ pub async fn health_handler(
         Err(_) => "unhealthy",
     };
 
-    // Check Redis connection (simplified for now)
-    let redis_health = "healthy"; // TODO: Implement proper Redis health check
+    // Check Redis connection
+    let redis_health = match state.redis_connection.ping::<String>().await {
+        Ok(_) => "healthy",
+        Err(_) => "unhealthy",
+    };
 
     // NATS is disabled for now
     let nats_health = "disabled";

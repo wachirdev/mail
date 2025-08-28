@@ -2,6 +2,7 @@ use handlebars::Handlebars;
 use serde_json::Value;
 use std::collections::HashMap;
 use uuid::Uuid;
+use sqlx::Arguments;
 
 use crate::{
     database::Database,
@@ -76,12 +77,25 @@ impl EmailService {
         let unsubscribe_link = format!("<a href=\"{}\">Unsubscribe</a>", unsubscribe_url);
         let final_html = tracked_html.replace("{{unsubscribe_link}}", &unsubscribe_link);
 
-        // TODO: Implement actual SMTP sending
-        // For now, we'll just log the email and mark it as sent
+        // TODO: Implement actual SMTP sending with the SMTP service
+        // For now, we'll log the email preparation and record the send in database
         tracing::info!("Email prepared for {}: {}", contact.email, campaign.subject);
 
-        // TODO: Database tracking will be implemented later
-        // For now, we skip the database insert to avoid compilation issues
+        // Record email send in database
+        let message_id = Uuid::new_v4().to_string();
+        let mut args = sqlx::postgres::PgArguments::default();
+        args.add(campaign.id);
+        args.add(contact.id);
+        args.add(&contact.email);
+        args.add("sent");
+        args.add(&message_id);
+
+        database.execute_in_schema_with_args(
+            schema_name,
+            "INSERT INTO campaign_sends (campaign_id, contact_id, email, status, message_id)
+             VALUES ($1, $2, $3, $4, $5)",
+            args
+        ).await?;
 
         Ok(())
     }
@@ -101,8 +115,28 @@ impl EmailService {
         database: &Database,
         schema_name: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // TODO: Database operations will be implemented later
-        // For now, just log the unsubscribe action
+        // Update contact status to unsubscribed
+        let mut args = sqlx::postgres::PgArguments::default();
+        args.add(contact_id);
+
+        database.execute_in_schema_with_args(
+            schema_name,
+            "UPDATE contacts SET status = 'unsubscribed', unsubscribed_at = NOW() WHERE id = $1",
+            args
+        ).await?;
+
+        // Record unsubscribe event
+        let mut event_args = sqlx::postgres::PgArguments::default();
+        event_args.add(campaign_id);
+        event_args.add(contact_id);
+        event_args.add("unsubscribed");
+
+        database.execute_in_schema_with_args(
+            schema_name,
+            "INSERT INTO analytics_events (campaign_id, contact_id, event_type) VALUES ($1, $2, $3)",
+            event_args
+        ).await?;
+
         tracing::info!("Contact {} unsubscribed from campaign {} in schema {}", contact_id, campaign_id, schema_name);
         Ok(())
     }
@@ -116,8 +150,61 @@ impl EmailService {
         database: &Database,
         schema_name: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // TODO: Database operations will be implemented later
-        // For now, just log the tracking event
+        // Record tracking event in database
+        let mut args = sqlx::postgres::PgArguments::default();
+        args.add(campaign_id);
+        args.add(contact_id);
+        args.add(event_type);
+        args.add(&metadata);
+
+        database.execute_in_schema_with_args(
+            schema_name,
+            "INSERT INTO analytics_events (campaign_id, contact_id, event_type, metadata)
+             VALUES ($1, $2, $3, $4)",
+            args
+        ).await?;
+
+        // Update campaign metrics based on event type
+        match event_type {
+            "opened" => {
+                let mut metric_args = sqlx::postgres::PgArguments::default();
+                metric_args.add(campaign_id);
+                database.execute_in_schema_with_args(
+                    schema_name,
+                    "UPDATE campaigns SET opened_count = opened_count + 1 WHERE id = $1",
+                    metric_args
+                ).await?;
+            },
+            "clicked" => {
+                let mut metric_args = sqlx::postgres::PgArguments::default();
+                metric_args.add(campaign_id);
+                database.execute_in_schema_with_args(
+                    schema_name,
+                    "UPDATE campaigns SET clicked_count = clicked_count + 1 WHERE id = $1",
+                    metric_args
+                ).await?;
+            },
+            "bounced" => {
+                let mut metric_args = sqlx::postgres::PgArguments::default();
+                metric_args.add(campaign_id);
+                database.execute_in_schema_with_args(
+                    schema_name,
+                    "UPDATE campaigns SET bounced_count = bounced_count + 1 WHERE id = $1",
+                    metric_args
+                ).await?;
+            },
+            "complained" => {
+                let mut metric_args = sqlx::postgres::PgArguments::default();
+                metric_args.add(campaign_id);
+                database.execute_in_schema_with_args(
+                    schema_name,
+                    "UPDATE campaigns SET complained_count = complained_count + 1 WHERE id = $1",
+                    metric_args
+                ).await?;
+            },
+            _ => {} // Ignore unknown event types
+        }
+
         tracing::info!("Email event tracked: campaign={}, contact={}, type={}, schema={}",
                       campaign_id, contact_id, event_type, schema_name);
         Ok(())

@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader } from '@/components/ui/Card';
 import { DashboardLayout } from '@/components/dashboard/DashboardLayout';
 import { useAuth } from '@/contexts/AuthContext';
 import { analytics } from '@/utils/api';
+import { config } from '@/utils/config';
 import {
   ChartBarIcon,
   EnvelopeIcon,
@@ -59,56 +60,89 @@ export default function AnalyticsPage() {
   const fetchAnalytics = async () => {
     try {
       setIsLoading(true);
-      const response = await analytics.overview();
-      if (response.data) {
-        // For now, use placeholder data since the backend doesn't have real analytics yet
+
+      // Fetch analytics overview
+      const overviewResponse = await fetch(`${config.apiBaseUrl}/analytics/overview?start_date=${new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()}&end_date=${new Date().toISOString()}`, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('auth_token')}`,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (overviewResponse.ok) {
+        const overviewResult = await overviewResponse.json();
+        const overviewData = overviewResult.data?.summary || {};
+
+        // Fetch campaign performance data
+        const campaignsResponse = await fetch(`${config.apiBaseUrl}/campaigns?status=sent&page=1&per_page=10`, {
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('auth_token')}`,
+            'Content-Type': 'application/json',
+          },
+        });
+
+        let campaigns = [];
+        if (campaignsResponse.ok) {
+          const campaignsResult = await campaignsResponse.json();
+          campaigns = (campaignsResult.data?.campaigns || []).map((campaign: any) => ({
+            id: campaign.id,
+            name: campaign.subject || campaign.name,
+            sent_count: campaign.total_recipients,
+            delivered_count: campaign.delivered_count,
+            opened_count: campaign.opened_count,
+            clicked_count: campaign.clicked_count,
+            bounced_count: campaign.bounced_count,
+            open_rate: campaign.total_recipients > 0 ? (campaign.opened_count / campaign.total_recipients) * 100 : 0,
+            click_rate: campaign.opened_count > 0 ? (campaign.clicked_count / campaign.opened_count) * 100 : 0,
+          }));
+        }
+
+        // Fetch timeline data
+        const timelineData = overviewResult.data?.engagement_trends || [];
+
         setAnalyticsData({
           overview: {
-            total_sent: 45230,
-            total_delivered: 43150,
-            total_opened: 12580,
-            total_clicked: 2100,
-            total_bounced: 2080,
-            total_unsubscribed: 450,
-            open_rate: 29.2,
-            click_rate: 4.6,
-            bounce_rate: 4.6,
-            unsubscribe_rate: 1.0,
+            total_sent: overviewData.total_sent || 0,
+            total_delivered: overviewData.delivered || 0,
+            total_opened: overviewData.opened || 0,
+            total_clicked: overviewData.clicked || 0,
+            total_bounced: overviewData.bounced || 0,
+            total_unsubscribed: 0, // TODO: Add unsubscribe tracking
+            open_rate: parseFloat((overviewData.open_rate || "0%").replace('%', '')),
+            click_rate: parseFloat((overviewData.click_rate || "0%").replace('%', '')),
+            bounce_rate: parseFloat((overviewData.bounce_rate || "0%").replace('%', '')),
+            unsubscribe_rate: 0,
           },
-          campaigns: [
-            {
-              id: '1',
-              name: 'Welcome Campaign',
-              sent_count: 15420,
-              delivered_count: 14850,
-              opened_count: 4800,
-              clicked_count: 720,
-              bounced_count: 570,
-              open_rate: 31.1,
-              click_rate: 4.7,
-            },
-            {
-              id: '2',
-              name: 'Newsletter #15',
-              sent_count: 29810,
-              delivered_count: 28300,
-              opened_count: 7770,
-              clicked_count: 1380,
-              bounced_count: 1510,
-              open_rate: 26.0,
-              click_rate: 4.6,
-            },
-          ],
-          timeline: [
-            { date: '2024-01-01', sent: 1200, opened: 360, clicked: 60 },
-            { date: '2024-01-02', sent: 1500, opened: 420, clicked: 75 },
-            { date: '2024-01-03', sent: 1800, opened: 540, clicked: 90 },
-            // Add more timeline data as needed
-          ],
+          campaigns,
+          timeline: timelineData.map((item: any) => ({
+            date: item.date,
+            sent: item.sent || 0,
+            opened: item.opens || 0,
+            clicked: item.clicks || 0,
+          })),
+        });
+      } else {
+        // Set default empty data if API fails
+        setAnalyticsData({
+          overview: {
+            total_sent: 0,
+            total_delivered: 0,
+            total_opened: 0,
+            total_clicked: 0,
+            total_bounced: 0,
+            total_unsubscribed: 0,
+            open_rate: 0,
+            click_rate: 0,
+            bounce_rate: 0,
+            unsubscribe_rate: 0,
+          },
+          campaigns: [],
+          timeline: [],
         });
       }
     } catch (error) {
       console.error('Failed to fetch analytics:', error);
+      setAnalyticsData(null);
     } finally {
       setIsLoading(false);
     }

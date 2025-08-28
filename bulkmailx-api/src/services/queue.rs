@@ -124,7 +124,15 @@ impl QueueService {
             &personalized_subject,
             &personalized_html,
             job.text_content.as_deref(),
-            None, // TODO: Add tracking headers
+            Some({
+            let mut headers = std::collections::HashMap::new();
+            headers.insert("X-Campaign-ID".to_string(), job.campaign_id.to_string());
+            headers.insert("X-Contact-ID".to_string(), job.contact_id.to_string());
+            headers.insert("List-Unsubscribe".to_string(),
+                format!("<mailto:unsubscribe@{}?subject=unsubscribe-{}>",
+                    "bulkmailx.local", job.contact_id));
+            headers
+        })
         ).await {
             Ok(message_id) => {
                 info!("Email sent successfully to {} (ID: {})", job.email, message_id);
@@ -140,7 +148,8 @@ impl QueueService {
                 job.retry_count += 1;
                 if job.retry_count < job.max_retries {
                     warn!("Retrying email to {} (attempt {})", job.email, job.retry_count);
-                    // TODO: Re-queue for retry with delay
+                    // Record failure and could implement retry logic here
+                    // For now, just log the failure
                 } else {
                     // Record failed send
                     Self::record_email_failed(database, job.campaign_id, job.contact_id, &organization_id_str, &e.to_string()).await?;
@@ -340,7 +349,24 @@ impl QueueService {
     }
 
     fn personalize_content(content: &str, contact: &EmailJob) -> String {
-        // TODO: Get contact details and personalize content
-        content.to_string()
+        let mut personalized = content.to_string();
+
+        // Replace merge tags with contact data
+        if let Some(first_name) = &contact.first_name {
+            personalized = personalized.replace("{{first_name}}", first_name);
+        }
+        if let Some(last_name) = &contact.last_name {
+            personalized = personalized.replace("{{last_name}}", last_name);
+        }
+        personalized = personalized.replace("{{email}}", &contact.email);
+
+        if let Some(company) = &contact.company {
+            personalized = personalized.replace("{{company}}", company);
+        }
+        if let Some(job_title) = &contact.job_title {
+            personalized = personalized.replace("{{job_title}}", job_title);
+        }
+
+        personalized
     }
 }

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { DashboardLayout } from '@/components/dashboard/DashboardLayout';
 import { useAuth } from '@/contexts/AuthContext';
 import { contacts } from '@/utils/api';
+import { config } from '@/utils/config';
 import {
   PlusIcon,
   UsersIcon,
@@ -35,67 +36,45 @@ export default function ContactsPage() {
     try {
       setIsLoading(true);
 
-      // For now, use placeholder data since the backend doesn't have contacts yet
-      const mockContacts: Contact[] = [
-        {
-          id: '1',
-          email: 'john.doe@example.com',
-          first_name: 'John',
-          last_name: 'Doe',
-          company: 'Acme Corp',
-          job_title: 'Marketing Manager',
-          custom_fields: { industry: 'Technology', location: 'New York' },
-          status: 'active',
-          subscribed_at: new Date().toISOString(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        {
-          id: '2',
-          email: 'jane.smith@example.com',
-          first_name: 'Jane',
-          last_name: 'Smith',
-          company: 'TechStart Inc',
-          job_title: 'CEO',
-          custom_fields: { industry: 'SaaS', location: 'San Francisco' },
-          status: 'active',
-          subscribed_at: new Date().toISOString(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        {
-          id: '3',
-          email: 'mike.johnson@example.com',
-          first_name: 'Mike',
-          last_name: 'Johnson',
-          company: 'Design Studio',
-          job_title: 'Creative Director',
-          custom_fields: { industry: 'Design', location: 'Los Angeles' },
-          status: 'active',
-          subscribed_at: new Date().toISOString(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-      ];
-
-      const filteredContacts = mockContacts.filter(contact =>
-        contact.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        contact.first_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        contact.last_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        contact.company?.toLowerCase().includes(searchQuery.toLowerCase())
-      );
-
-      setContactsData({
-        data: filteredContacts,
-        meta: {
-          page: currentPage,
-          per_page: 20,
-          total: filteredContacts.length,
-          total_pages: Math.ceil(filteredContacts.length / 20)
-        }
+      // Build query parameters
+      const queryParams = new URLSearchParams({
+        page: currentPage.toString(),
+        per_page: '20',
       });
+
+      if (searchQuery) {
+        queryParams.append('search', searchQuery);
+      }
+
+      // Fetch contacts from API
+      const contactsResponse = await fetch(`${config.apiBaseUrl}/contacts?${queryParams.toString()}`, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('auth_token')}`,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (contactsResponse.ok) {
+        const contactsResult = await contactsResponse.json();
+        const contactsData = contactsResult.data?.data || [];
+        const paginationData = contactsResult.data?.meta || { page: 1, per_page: 20, total: 0, total_pages: 0 };
+
+        setContactsData({
+          data: contactsData,
+          meta: paginationData
+        });
+      } else {
+        setContactsData({
+          data: [],
+          meta: { page: currentPage, per_page: 20, total: 0, total_pages: 0 }
+        });
+      }
     } catch (error) {
       console.error('Failed to fetch contacts:', error);
+      setContactsData({
+        data: [],
+        meta: { page: currentPage, per_page: 20, total: 0, total_pages: 0 }
+      });
     } finally {
       setIsLoading(false);
     }

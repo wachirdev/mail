@@ -185,7 +185,7 @@ pub async fn create_campaign_handler(
 
     let campaign_id = Uuid::new_v4();
     let status = if campaign_req.is_draft {
-        CampaignStatus::Draft
+            CampaignStatus::Draft
         } else {
             CampaignStatus::Scheduled
     };
@@ -490,17 +490,20 @@ pub async fn delete_campaign_handler(
 }
 
 pub async fn send_campaign_handler(
+    auth_user: AuthenticatedUser,
     State(state): State<AppState>,
     Path(campaign_id): Path<String>,
 ) -> Result<Json<ApiResponse<serde_json::Value>>, StatusCode> {
-    // TODO: Implement proper authentication middleware first
-    // TODO: Check if user has access to this campaign
+    // Check permissions
+    if !auth_user.can_create_campaigns() {
+        return Err(StatusCode::FORBIDDEN);
+    }
 
-    // TODO: Extract organization_id from JWT token once authentication middleware is implemented
-    let organization_id = "550e8400-e29b-41d4-a716-446655440000"; // Demo organization ID
+    let campaign_id_uuid = Uuid::parse_str(&campaign_id)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
 
     // Get campaign details
-    let campaign_result = get_campaign_details(&state.database, &campaign_id, organization_id).await;
+    let campaign_result = get_campaign_details(&state.database, campaign_id_uuid, &auth_user.claims.org).await;
     let campaign = match campaign_result {
         Ok(Some(campaign)) => campaign,
         Ok(None) => return Err(StatusCode::NOT_FOUND),
@@ -518,15 +521,15 @@ pub async fn send_campaign_handler(
     }
 
     // Update campaign status to sending
-    if let Err(_) = update_campaign_status(&state.database, &campaign_id, organization_id, CampaignStatus::Sending).await {
+    if let Err(_) = update_campaign_status(&state.database, campaign_id_uuid, &auth_user.claims.org, CampaignStatus::Sending).await {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     // Get campaign contacts
-    let contacts = match get_campaign_contacts(&state.database, &campaign_id, organization_id).await {
+    let contacts = match get_campaign_contacts(&state.database, campaign_id_uuid, &auth_user.claims.org).await {
         Ok(contacts) => contacts,
         Err(_) => {
-            let _ = update_campaign_status(&state.database, &campaign_id, organization_id, CampaignStatus::Draft).await;
+            let _ = update_campaign_status(&state.database, campaign_id_uuid, &auth_user.claims.org, CampaignStatus::Draft).await;
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
@@ -561,7 +564,7 @@ pub async fn send_campaign_handler(
         }
         Err(error) => {
             // Update campaign status back to draft on error
-            let _ = update_campaign_status(&state.database, &campaign_id, organization_id, CampaignStatus::Draft).await;
+            let _ = update_campaign_status(&state.database, campaign_id_uuid, &auth_user.claims.org, CampaignStatus::Draft).await;
 
             let response = serde_json::json!({
                 "error": "Failed to queue campaign",
@@ -575,13 +578,11 @@ pub async fn send_campaign_handler(
 }
 
 // Helper functions for campaign operations
-async fn get_campaign_details(db: &Database, campaign_id: &str, organization_id: &str) -> Result<Option<Campaign>, Box<dyn std::error::Error>> {
+async fn get_campaign_details(db: &Database, campaign_id: Uuid, organization_id: &str) -> Result<Option<Campaign>, Box<dyn std::error::Error>> {
     let schema_name = db.get_schema_for_organization(organization_id).await?;
 
-    let campaign_id_uuid = Uuid::parse_str(campaign_id)?;
-
     let mut args = sqlx::postgres::PgArguments::default();
-    args.add(campaign_id_uuid);
+    args.add(campaign_id);
 
     let campaign = db.fetch_one_in_schema_with_args::<Campaign>(
         &schema_name,
@@ -595,13 +596,12 @@ async fn get_campaign_details(db: &Database, campaign_id: &str, organization_id:
     Ok(Some(campaign))
 }
 
-async fn update_campaign_status(db: &Database, campaign_id: &str, organization_id: &str, status: CampaignStatus) -> Result<(), Box<dyn std::error::Error>> {
+async fn update_campaign_status(db: &Database, campaign_id: Uuid, organization_id: &str, status: CampaignStatus) -> Result<(), Box<dyn std::error::Error>> {
     let schema_name = db.get_schema_for_organization(organization_id).await?;
-    let campaign_id_uuid = Uuid::parse_str(campaign_id)?;
 
     let mut args = sqlx::postgres::PgArguments::default();
     args.add(&status);
-    args.add(campaign_id_uuid);
+    args.add(campaign_id);
 
     db.execute_in_schema_with_args(
         &schema_name,
@@ -613,28 +613,58 @@ async fn update_campaign_status(db: &Database, campaign_id: &str, organization_i
     Ok(())
 }
 
-async fn update_campaign_stats(db: &Database, campaign_id: &str, sent_count: u32) -> Result<(), Box<dyn std::error::Error>> {
-    // This would update campaign statistics in the database
-    tracing::info!("Campaign {} sent {} emails", campaign_id, sent_count);
+async fn update_campaign_stats(db: &Database, campaign_id: Uuid, contact_id: Uuid, message_id: &str, status: &str, organization_id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let schema_name = db.get_schema_for_organization(organization_id).await?;
+
+    // Insert campaign send record
+    let mut args = sqlx::postgres::PgArguments::default();
+    args.add(campaign_id);
+    args.add(contact_id);
+    args.add(message_id);
+    args.add(status);
+
+    db.execute_in_schema_with_args(
+        &schema_name,
+        "INSERT INTO campaign_sends (campaign_id, contact_id, message_id, status) VALUES ($1, $2, $3, $4)",
+        args
+    ).await?;
+
+    // Update campaign sent count
+    let mut campaign_args = sqlx::postgres::PgArguments::default();
+    campaign_args.add(campaign_id);
+
+    db.execute_in_schema_with_args(
+        &schema_name,
+        "UPDATE campaigns SET sent_count = sent_count + 1 WHERE id = $1",
+        campaign_args
+    ).await?;
+
+    tracing::info!("Campaign {} sent email to contact {} (status: {})", campaign_id, contact_id, status);
     Ok(())
 }
 
 async fn send_campaign_emails(state: &AppState, campaign: &Campaign, organization_id: &str) -> Result<u32, Box<dyn std::error::Error>> {
     let mut sent_count = 0;
 
-    // Get contacts for this campaign (placeholder - would come from contact_list_ids)
-    let contacts = get_campaign_contacts(&state.database, &campaign.id.to_string(), organization_id).await?;
+    // Get contacts for this campaign
+    let contacts = get_campaign_contacts(&state.database, campaign.id, organization_id).await?;
 
     for contact in contacts {
         match send_single_email(&state.smtp_service, campaign, &contact).await {
-            Ok(_) => {
+            Ok(message_id) => {
                 sent_count += 1;
-                // TODO: Track email delivery status
-                tracing::info!("Email sent to: {}", contact.email);
+                // Track email delivery status in database
+                if let Err(e) = update_campaign_stats(&state.database, campaign.id, contact.id, &message_id, "sent", &auth_user.claims.org).await {
+                    tracing::warn!("Failed to track email status for {}: {}", contact.email, e);
+                }
+                tracing::info!("Email sent to: {} (ID: {})", contact.email, message_id);
             }
             Err(e) => {
                 tracing::warn!("Failed to send email to {}: {}", contact.email, e);
-                // TODO: Handle bounce tracking
+                // Record bounce in database
+                if let Err(track_err) = update_campaign_stats(&state.database, campaign.id, contact.id, "", "bounced", &auth_user.claims.org).await {
+                    tracing::warn!("Failed to track bounce for {}: {}", contact.email, track_err);
+                }
             }
         }
     }
@@ -642,13 +672,12 @@ async fn send_campaign_emails(state: &AppState, campaign: &Campaign, organizatio
     Ok(sent_count)
 }
 
-async fn get_campaign_contacts(db: &Database, campaign_id: &str, organization_id: &str) -> Result<Vec<Contact>, Box<dyn std::error::Error>> {
+async fn get_campaign_contacts(db: &Database, campaign_id: Uuid, organization_id: &str) -> Result<Vec<Contact>, Box<dyn std::error::Error>> {
     let schema_name = db.get_schema_for_organization(organization_id).await?;
-    let campaign_id_uuid = Uuid::parse_str(campaign_id)?;
 
     // Get contact list IDs for this campaign
     let mut args = sqlx::postgres::PgArguments::default();
-    args.add(campaign_id_uuid);
+    args.add(campaign_id);
 
     let contact_list_ids: Vec<(Uuid,)> = db.fetch_all_in_schema_with_args(
         &schema_name,
@@ -700,7 +729,15 @@ async fn send_single_email(
         &personalized_subject,
         &personalized_html,
         campaign.text_content.as_deref(),
-        None, // TODO: Add tracking headers
+        Some({
+            let mut headers = HashMap::new();
+            headers.insert("X-Campaign-ID".to_string(), campaign.id.to_string());
+            headers.insert("X-Contact-ID".to_string(), contact.id.to_string());
+            headers.insert("List-Unsubscribe".to_string(),
+                format!("<mailto:unsubscribe@{}?subject=unsubscribe-{}>",
+                    "bulkmailx.local", contact.id));
+            headers
+        })
     ).await?;
 
     Ok(message_id)

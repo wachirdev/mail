@@ -6,7 +6,10 @@ use crate::{
 use uuid::Uuid;
 use lettre::{
     message::header::ContentType,
-    transport::smtp::authentication::Credentials,
+    transport::smtp::{
+        authentication::Credentials,
+        client::{Tls, TlsParameters},
+    },
     Message, SmtpTransport, Transport,
 };
 use serde::{Deserialize, Serialize};
@@ -55,16 +58,36 @@ pub struct SmtpService {
 
 impl SmtpService {
     pub fn new(config: SmtpConfig) -> Result<Self, AppError> {
-        // For now, use a simple relay configuration
-        // TODO: Implement proper SMTP transport configuration
-        let transport = SmtpTransport::relay(&config.host)
-            .unwrap()
-            .credentials(Credentials::new(
-                config.username.clone().unwrap_or_default(),
-                config.password.clone().unwrap_or_default(),
-            ))
-            .build();
+        let mut transport_builder = SmtpTransport::relay(&config.host)
+            .map_err(|e| AppError::Internal(format!("Failed to create SMTP transport: {}", e)))?;
 
+        // Configure port
+        transport_builder = transport_builder.port(config.port);
+
+        // Configure authentication if credentials provided
+        if let (Some(username), Some(password)) = (&config.username, &config.password) {
+            if !username.is_empty() && !password.is_empty() {
+                transport_builder = transport_builder.credentials(Credentials::new(
+                    username.clone(),
+                    password.clone(),
+                ));
+            }
+        }
+
+        // Configure encryption
+        transport_builder = match config.encryption {
+            SmtpEncryption::None => transport_builder,
+            SmtpEncryption::StartTls => transport_builder.tls(Tls::Required(
+                TlsParameters::new(config.host.clone())
+                    .map_err(|e| AppError::Internal(format!("Failed to configure TLS: {}", e)))?
+            )),
+            SmtpEncryption::Tls => transport_builder.tls(Tls::Wrapper(
+                TlsParameters::new(config.host.clone())
+                    .map_err(|e| AppError::Internal(format!("Failed to configure TLS: {}", e)))?
+            )),
+        };
+
+        let transport = transport_builder.build();
         Ok(Self { config, transport })
     }
 

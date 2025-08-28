@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { DashboardLayout } from '@/components/dashboard/DashboardLayout';
 import { useAuth } from '@/contexts/AuthContext';
 import { templates } from '@/utils/api';
+import { config } from '@/utils/config';
 import {
   PlusIcon,
   DocumentIcon,
@@ -29,51 +30,25 @@ export default function TemplatesPage() {
   const fetchTemplates = async () => {
     try {
       setIsLoading(true);
-      const response = await templates.list();
-      if (response.data) {
-        setTemplatesData(response.data.templates || []);
+
+      // Fetch templates from API
+      const templatesResponse = await fetch(`${config.apiBaseUrl}/templates?page=1&per_page=50`, {
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('auth_token')}`,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (templatesResponse.ok) {
+        const templatesResult = await templatesResponse.json();
+        const templatesData = templatesResult.data?.data || [];
+        setTemplatesData(templatesData);
+      } else {
+        setTemplatesData([]);
       }
     } catch (error) {
       console.error('Failed to fetch templates:', error);
-      // For now, use placeholder data
-      setTemplatesData([
-        {
-          id: '1',
-          name: 'Welcome Email',
-          html_content: '<h1>Welcome!</h1><p>Thank you for joining us.</p>',
-          text_content: 'Welcome! Thank you for joining us.',
-          category: 'onboarding',
-          is_default: false,
-          is_locked: false,
-          created_by: 'user1',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        {
-          id: '2',
-          name: 'Newsletter Template',
-          html_content: '<h1>Monthly Newsletter</h1><p>Here\'s what\'s new...</p>',
-          text_content: 'Monthly Newsletter - Here\'s what\'s new...',
-          category: 'newsletter',
-          is_default: true,
-          is_locked: false,
-          created_by: 'user1',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        {
-          id: '3',
-          name: 'Promotional Email',
-          html_content: '<h1>Special Offer!</h1><p>Don\'t miss out...</p>',
-          text_content: 'Special Offer! Don\'t miss out...',
-          category: 'promotional',
-          is_default: false,
-          is_locked: false,
-          created_by: 'user1',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-      ]);
+      setTemplatesData([]);
     } finally {
       setIsLoading(false);
     }
