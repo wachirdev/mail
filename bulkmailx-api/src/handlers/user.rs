@@ -1,7 +1,7 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    response::Json,
+    Json,
 };
 
 use crate::{
@@ -43,8 +43,8 @@ pub async fn get_user_handler(
 pub async fn update_user_handler(
     State(state): State<AppState>,
     Path(user_id): Path<String>,
-    Json(update_req): Json<serde_json::Value>,
     authenticated_user: AuthenticatedUser,
+    Json(update_req): Json<serde_json::Value>,
 ) -> Result<Json<ApiResponse<UserProfile>>, StatusCode> {
     // Check permissions
     if authenticated_user.user.id.to_string() != user_id &&

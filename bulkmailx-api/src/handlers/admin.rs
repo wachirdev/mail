@@ -1,7 +1,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    response::Json,
+    Json,
 };
 use serde::Deserialize;
 
@@ -250,8 +250,8 @@ pub async fn get_system_config_handler(
 
 pub async fn update_system_config_handler(
     State(state): State<AppState>,
-    Json(update_req): Json<serde_json::Value>,
     authenticated_user: AuthenticatedUser,
+    Json(update_req): Json<serde_json::Value>,
 ) -> Result<Json<ApiResponse<serde_json::Value>>, StatusCode> {
     if !authenticated_user.is_super_admin() {
         return Err(StatusCode::FORBIDDEN);

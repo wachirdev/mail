@@ -1,11 +1,12 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    response::Json,
+    Json,
 };
 use serde::Deserialize;
 use uuid::Uuid;
 use validator::Validate;
+use sqlx::Arguments;
 
 use crate::{
     models::{ApiResponse, ContactList, PaginatedResponse, PaginationMeta},
@@ -20,7 +21,7 @@ pub struct ContactListQuery {
     pub search: Option<String>,
 }
 
-#[derive(Debug, Clone, Validate)]
+#[derive(Debug, Clone, serde::Deserialize, Validate)]
 pub struct CreateContactListRequest {
     #[validate(length(min = 1, max = 255))]
     pub name: String,
@@ -90,8 +91,8 @@ pub async fn list_contact_lists_handler(
 
 pub async fn create_contact_list_handler(
     State(state): State<AppState>,
-    Json(create_req): Json<CreateContactListRequest>,
     authenticated_user: AuthenticatedUser,
+    Json(create_req): Json<CreateContactListRequest>,
 ) -> Result<Json<ApiResponse<ContactList>>, StatusCode> {
     if let Err(_) = create_req.validate() {
         return Err(StatusCode::BAD_REQUEST);
@@ -159,8 +160,8 @@ pub async fn get_contact_list_handler(
 pub async fn update_contact_list_handler(
     State(state): State<AppState>,
     Path(list_id): Path<String>,
-    Json(update_req): Json<serde_json::Value>,
     authenticated_user: AuthenticatedUser,
+    Json(update_req): Json<serde_json::Value>,
 ) -> Result<Json<ApiResponse<ContactList>>, StatusCode> {
     let schema_name = state.database
         .get_schema_for_organization(&authenticated_user.organization.id.to_string())
@@ -210,11 +211,14 @@ pub async fn delete_contact_list_handler(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let mut args = sqlx::postgres::PgArguments::default();
+    args.add(list_id.parse::<Uuid>().unwrap());
+
     let result = state.database
-        .execute_in_schema(
+        .execute_in_schema_with_args(
             &schema_name,
             "DELETE FROM contact_lists WHERE id = $1",
-            (list_id.parse::<Uuid>().unwrap(),),
+            args,
         )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

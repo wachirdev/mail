@@ -83,6 +83,181 @@ services:
       timeout: 10s
       retries: 3
 
+  # ==================== MAILCOW SMTP INFRASTRUCTURE ====================
+
+  # Mailcow Database (separate from main app DB)
+  mailcow-db:
+    image: mariadb:10.5
+    container_name: bulkmailx-mailcow-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: bulkmailx_mailcow_root
+      MYSQL_DATABASE: mailcow
+      MYSQL_USER: mailcow
+      MYSQL_PASSWORD: bulkmailx_mailcow_user
+    volumes:
+      - mailcow_db_data:/var/lib/mysql
+    networks:
+      - bulkmailx-mailcow-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Redis for Mailcow
+  mailcow-redis:
+    image: redis:7-alpine
+    container_name: bulkmailx-mailcow-redis
+    restart: unless-stopped
+    volumes:
+      - mailcow_redis_data:/data
+    networks:
+      - bulkmailx-mailcow-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ClamAV for anti-virus scanning
+  mailcow-clamav:
+    image: mailcow/clamav:1.65
+    container_name: bulkmailx-mailcow-clamav
+    restart: unless-stopped
+    volumes:
+      - mailcow_clamav_data:/var/lib/clamav
+    networks:
+      - bulkmailx-mailcow-network
+    environment:
+      SKIP_CLAMD: "n"
+    healthcheck:
+      test: ["CMD", "clamdcheck"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+
+  # Rspamd for anti-spam filtering
+  mailcow-rspamd:
+    image: mailcow/rspamd:1.65
+    container_name: bulkmailx-mailcow-rspamd
+    restart: unless-stopped
+    volumes:
+      - mailcow_rspamd_data:/var/lib/rspamd
+    networks:
+      - bulkmailx-mailcow-network
+    environment:
+      SKIP_RSPAMD: "n"
+    healthcheck:
+      test: ["CMD", "rspamc", "stat"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Postfix SMTP server
+  mailcow-postfix:
+    image: mailcow/postfix:1.65
+    container_name: bulkmailx-mailcow-postfix
+    restart: unless-stopped
+    environment:
+      MAILCOW_HOSTNAME: mail.bulkmailx.local
+      MAILCOW_DOMAIN: bulkmailx.local
+    volumes:
+      - mailcow_postfix_data:/var/spool/postfix
+      - mailcow_opendkim_data:/etc/opendkim/keys
+    ports:
+      - "25:25"    # SMTP
+      - "465:465"  # SMTPS
+      - "587:587"  # SMTP Submission
+    networks:
+      - bulkmailx-mailcow-network
+      - bulkmailx-network  # Connect to main network for API access
+    depends_on:
+      - mailcow-db
+      - mailcow-redis
+    healthcheck:
+      test: ["CMD", "postfix", "status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Dovecot IMAP/POP3 server
+  mailcow-dovecot:
+    image: mailcow/dovecot:1.65
+    container_name: bulkmailx-mailcow-dovecot
+    restart: unless-stopped
+    environment:
+      MAILCOW_HOSTNAME: mail.bulkmailx.local
+      MAILCOW_DOMAIN: bulkmailx.local
+    volumes:
+      - mailcow_vmail_data:/var/vmail
+    ports:
+      - "993:993"  # IMAPS
+      - "995:995"  # POP3S
+      - "143:143"  # IMAP
+      - "110:110"  # POP3
+    networks:
+      - bulkmailx-mailcow-network
+      - bulkmailx-network
+    depends_on:
+      - mailcow-db
+      - mailcow-redis
+    healthcheck:
+      test: ["CMD", "dovecot", "--version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Mailcow API/Web interface
+  mailcow-api:
+    image: mailcow/api:1.65
+    container_name: bulkmailx-mailcow-api
+    restart: unless-stopped
+    environment:
+      MAILCOW_HOSTNAME: mail.bulkmailx.local
+      MAILCOW_DOMAIN: bulkmailx.local
+      MAILCOW_API_KEY: bulkmailx_api_key_2024
+    ports:
+      - "8080:80"  # Web interface
+      - "8443:443" # HTTPS Web interface
+    volumes:
+      - mailcow_api_data:/var/www/html/data
+    networks:
+      - bulkmailx-mailcow-network
+      - bulkmailx-network
+    depends_on:
+      - mailcow-db
+      - mailcow-redis
+      - mailcow-postfix
+      - mailcow-dovecot
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Optional: Roundcube webmail (for testing/admin purposes)
+  mailcow-roundcube:
+    image: mailcow/roundcube:1.65
+    container_name: bulkmailx-mailcow-roundcube
+    restart: unless-stopped
+    environment:
+      ROUNDCUBE_DB_TYPE: sqlite
+      ROUNDCUBE_SMTP_SERVER: mailcow-postfix
+      ROUNDCUBE_SMTP_PORT: 587
+    ports:
+      - "8081:80"
+    networks:
+      - bulkmailx-mailcow-network
+    depends_on:
+      - mailcow-postfix
+      - mailcow-dovecot
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
 volumes:
   postgres_data:
     driver: local
@@ -92,8 +267,28 @@ volumes:
     driver: local
   minio_data:
     driver: local
+  # Mailcow volumes
+  mailcow_db_data:
+    driver: local
+  mailcow_redis_data:
+    driver: local
+  mailcow_clamav_data:
+    driver: local
+  mailcow_rspamd_data:
+    driver: local
+  mailcow_postfix_data:
+    driver: local
+  mailcow_opendkim_data:
+    driver: local
+  mailcow_vmail_data:
+    driver: local
+  mailcow_api_data:
+    driver: local
 
 networks:
   bulkmailx-network:
     driver: bridge
     name: bulkmailx-network
+  bulkmailx-mailcow-network:
+    driver: bridge
+    name: bulkmailx-mailcow-network

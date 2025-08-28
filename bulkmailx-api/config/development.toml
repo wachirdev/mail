@@ -1,0 +1,12 @@
+port = 8000
+database_url = "postgres://bulkmailx:bulkmailx_password@localhost:5432/bulkmailx"
+redis_url = "redis://default:bulkmailx_redis_password@localhost:6379"
+nats_url = "nats://localhost:4222"
+jwt_secret = "bulkmailx-development-jwt-secret-key-2024"
+jwt_expiration = 86400
+argon2_secret = "bulkmailx-development-argon2-secret-key-2024"
+cors_allowed_origins = ["http://localhost:3000", "http://localhost:3001", "http://localhost:8000"]
+smtp_server = "localhost"
+smtp_port = 25
+environment = "development"
+log_level = "debug"

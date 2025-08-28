@@ -10,6 +10,7 @@ pub struct AppConfig {
     pub nats_url: String,
     pub jwt_secret: String,
     pub jwt_expiration: i64,
+    pub argon2_secret: String,
     pub cors_allowed_origins: Vec<String>,
     pub smtp_server: String,
     pub smtp_port: u16,
@@ -34,6 +35,7 @@ impl AppConfig {
             .set_default("nats_url", "nats://localhost:4222")?
             .set_default("jwt_secret", "your-super-secret-jwt-key-change-this-in-production")?
             .set_default("jwt_expiration", 86400)? // 24 hours
+            .set_default("argon2_secret", "your-super-secret-argon2-key-change-this-in-production")?
             .set_default("cors_allowed_origins", vec!["http://localhost:3000", "http://localhost:3001"])?
             .set_default("smtp_server", "localhost")?
             .set_default("smtp_port", 25)?
@@ -55,6 +57,7 @@ impl Default for AppConfig {
             nats_url: "nats://localhost:4222".to_string(),
             jwt_secret: "your-super-secret-jwt-key-change-this-in-production".to_string(),
             jwt_expiration: 86400,
+            argon2_secret: "your-super-secret-argon2-key-change-this-in-production".to_string(),
             cors_allowed_origins: vec!["http://localhost:3000".to_string(), "http://localhost:3001".to_string()],
             smtp_server: "localhost".to_string(),
             smtp_port: 25,

@@ -1,10 +1,11 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    response::Json,
+    Json,
 };
 use serde::Deserialize;
 use uuid::Uuid;
+use sqlx::Arguments;
 
 use crate::{
     models::{ApiResponse, Template, PaginatedResponse, PaginationMeta},
@@ -89,8 +90,8 @@ pub async fn list_templates_handler(
 
 pub async fn create_template_handler(
     State(state): State<AppState>,
-    Json(create_req): Json<crate::models::CreateTemplateRequest>,
     authenticated_user: AuthenticatedUser,
+    Json(create_req): Json<crate::models::CreateTemplateRequest>,
 ) -> Result<Json<ApiResponse<Template>>, StatusCode> {
     if !authenticated_user.can_create_campaigns() {
         return Err(StatusCode::FORBIDDEN);
@@ -163,8 +164,8 @@ pub async fn get_template_handler(
 pub async fn update_template_handler(
     State(state): State<AppState>,
     Path(template_id): Path<String>,
-    Json(update_req): Json<serde_json::Value>,
     authenticated_user: AuthenticatedUser,
+    Json(update_req): Json<serde_json::Value>,
 ) -> Result<Json<ApiResponse<Template>>, StatusCode> {
     let schema_name = state.database
         .get_schema_for_organization(&authenticated_user.organization.id.to_string())
@@ -268,11 +269,14 @@ pub async fn delete_template_handler(
         return Err(StatusCode::FORBIDDEN);
     }
 
+    let mut args = sqlx::postgres::PgArguments::default();
+    args.add(template_id.parse::<Uuid>().unwrap());
+
     let result = state.database
-        .execute_in_schema(
+        .execute_in_schema_with_args(
             &schema_name,
             "DELETE FROM templates WHERE id = $1",
-            (template_id.parse::<Uuid>().unwrap(),),
+            args,
         )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

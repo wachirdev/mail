@@ -106,7 +106,7 @@ pub struct CreateOrganizationRequest {
     pub plan_type: PlanType,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Validate, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct CreateUserRequest {
     #[validate(email)]
     pub email: String,
@@ -114,7 +114,41 @@ pub struct CreateUserRequest {
     pub password: String,
     pub first_name: Option<String>,
     pub last_name: Option<String>,
-    pub role: UserRole,
+    pub organization_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+pub struct CreateCampaignRequest {
+    #[validate(length(min = 1, max = 255))]
+    pub name: String,
+    #[validate(length(min = 1, max = 255))]
+    pub subject: String,
+    #[validate(length(min = 1, max = 255))]
+    pub from_name: String,
+    #[validate(email)]
+    pub from_email: String,
+    #[validate(length(min = 1))]
+    pub html_content: String,
+    pub text_content: Option<String>,
+    pub contact_list_ids: Vec<String>,
+    pub scheduled_at: Option<String>,
+    pub is_draft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+pub struct UpdateCampaignRequest {
+    #[validate(length(min = 1, max = 255))]
+    pub name: Option<String>,
+    #[validate(length(min = 1, max = 255))]
+    pub subject: Option<String>,
+    #[validate(length(min = 1, max = 255))]
+    pub from_name: Option<String>,
+    #[validate(email)]
+    pub from_email: Option<String>,
+    pub html_content: Option<String>,
+    pub text_content: Option<String>,
+    pub contact_list_ids: Option<Vec<String>>,
+    pub scheduled_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,7 +189,7 @@ pub struct Campaign {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "campaign_status")]
 pub enum CampaignStatus {
     #[serde(rename = "draft")]
@@ -170,23 +204,6 @@ pub enum CampaignStatus {
     Paused,
     #[serde(rename = "cancelled")]
     Cancelled,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Validate, sqlx::FromRow)]
-pub struct CreateCampaignRequest {
-    #[validate(length(min = 1, max = 255))]
-    pub name: String,
-    #[validate(length(min = 1, max = 255))]
-    pub subject: String,
-    #[validate(length(min = 1, max = 255))]
-    pub from_name: String,
-    #[validate(email)]
-    pub from_email: String,
-    #[validate(length(min = 1))]
-    pub html_content: String,
-    pub text_content: Option<String>,
-    pub scheduled_at: Option<DateTime<Utc>>,
-    pub contact_list_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -211,6 +228,7 @@ pub struct Contact {
     pub tags: Option<Vec<String>>,
     pub custom_fields: Option<serde_json::Value>,
     pub status: ContactStatus,
+    pub organization_id: Uuid,
     pub subscribed_at: DateTime<Utc>,
     pub unsubscribed_at: Option<DateTime<Utc>>,
     pub list_id: Option<Uuid>,
@@ -218,7 +236,7 @@ pub struct Contact {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "contact_status")]
 pub enum ContactStatus {
     #[serde(rename = "active")]

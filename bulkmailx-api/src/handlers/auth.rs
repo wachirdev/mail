@@ -1,40 +1,42 @@
 use axum::{
-    extract::{Request, State},
+    extract::State,
     http::StatusCode,
-    response::Json,
+    Json,
 };
-use argon2::Config;
+use argon2::{Argon2, PasswordHash, PasswordVerifier, PasswordHasher};
+use argon2::password_hash::{rand_core::OsRng, SaltString};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::json;
 use chrono::{DateTime, Utc, Duration};
 
 use crate::{
-    models::{ApiResponse, LoginRequest, AuthResponse, User, Organization, Claims},
+    models::{ApiResponse, LoginRequest, CreateUserRequest, AuthResponse, User, Organization},
     routes::AppState,
-    middleware::auth::AuthenticatedUser,
+    middleware::auth::Claims,
 };
+use sqlx::Arguments;
+use axum_extra::TypedHeader;
+use axum_extra::headers::{Authorization, authorization::Bearer};
+use jsonwebtoken::{decode, DecodingKey, Validation};
 
 pub async fn login_handler(
     State(state): State<AppState>,
     Json(login_req): Json<LoginRequest>,
 ) -> Result<Json<ApiResponse<AuthResponse>>, StatusCode> {
     // Find user in system.users table
-    let system_user: (String, String, String) = match sqlx::query_as(
-        "SELECT id, password_hash, organization_id FROM system.users WHERE email = $1"
-    )
-    .bind(&login_req.email)
-    .fetch_one(&state.database.pool)
-    .await {
-        Ok(user) => user,
-        Err(_) => return Err(StatusCode::UNAUTHORIZED),
+    let system_user = match state.database.find_user_by_email(&login_req.email).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return Err(StatusCode::UNAUTHORIZED),
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
 
     let (user_id, password_hash, organization_id) = system_user;
 
     // Verify password
-    let config = Config::default();
-    let is_valid_password = argon2::verify_encoded(&password_hash, login_req.password.as_bytes())
-        .unwrap_or(false);
+    let parsed_hash = PasswordHash::new(&password_hash).unwrap();
+    let is_valid_password = Argon2::default()
+        .verify_password(login_req.password.as_bytes(), &parsed_hash)
+        .is_ok();
 
     if !is_valid_password {
         return Err(StatusCode::UNAUTHORIZED);
@@ -53,11 +55,15 @@ pub async fn login_handler(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Get user details from organization schema
+    let user_uuid = user_id.parse::<uuid::Uuid>().unwrap();
+    let mut args = sqlx::postgres::PgArguments::default();
+    args.add(user_uuid);
+
     let user: User = state.database
         .fetch_one_in_schema(
             &schema_name,
             "SELECT * FROM users WHERE id = $1",
-            (user_id.parse::<uuid::Uuid>().unwrap(),),
+            args,
         )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -83,13 +89,7 @@ pub async fn login_handler(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Update last login
-    let _ = state.database
-        .execute_in_schema(
-            &schema_name,
-            "UPDATE users SET last_login_at = $1 WHERE id = $2",
-            (Utc::now(), user.id),
-        )
-        .await;
+    let _ = state.database.update_last_login(&schema_name, &user_id).await;
 
     let auth_response = AuthResponse {
         token,
@@ -101,34 +101,134 @@ pub async fn login_handler(
     Ok(Json(ApiResponse::success(auth_response)))
 }
 
-pub async fn me_handler(
-    authenticated_user: AuthenticatedUser,
-) -> Json<ApiResponse<serde_json::Value>> {
-    let user_data = json!({
-        "user": authenticated_user.user,
-        "organization": authenticated_user.organization,
-        "permissions": {
-            "is_super_admin": authenticated_user.is_super_admin(),
-            "is_admin_tier_1": authenticated_user.is_admin_tier_1(),
-            "can_manage_organization": authenticated_user.can_manage_organization(),
-            "can_create_campaigns": authenticated_user.can_create_campaigns()
-        }
-    });
+pub async fn register_handler(
+    State(state): State<AppState>,
+    Json(register_req): Json<CreateUserRequest>,
+) -> Result<Json<ApiResponse<User>>, StatusCode> {
+    // Validate request
+    if register_req.email.trim().is_empty() || register_req.password.trim().is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
-    Json(ApiResponse::success(user_data))
+    // Check if user already exists
+    let existing_user = state.database.find_user_by_email(&register_req.email).await;
+    match existing_user {
+        Ok(Some(_)) => return Err(StatusCode::CONFLICT),
+        Ok(None) => {},
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+
+    // Determine organization ID - for now, require it to be provided
+    let organization_id = match &register_req.organization_id {
+        Some(org_id) => org_id.clone(),
+        None => return Err(StatusCode::BAD_REQUEST),
+    };
+
+    // Validate organization exists
+    let org_valid = state.database.validate_organization(&organization_id).await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    if !org_valid {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    // Hash password
+    let salt = SaltString::generate(&mut OsRng);
+    let argon2 = Argon2::default();
+    let password_hash = argon2
+        .hash_password(register_req.password.as_bytes(), &salt)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .to_string();
+
+    // Create user in system.users table
+    let user_id = state.database.create_system_user(
+        &register_req.email,
+        &password_hash,
+        register_req.first_name.as_deref(),
+        register_req.last_name.as_deref(),
+        &organization_id,
+    )
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Get organization schema name
+    let schema_name = state.database.get_schema_for_organization(&organization_id).await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Create user in organization schema
+    state.database.create_organization_user(
+        &schema_name,
+        &user_id,
+        &register_req.email,
+        register_req.first_name.as_deref(),
+        register_req.last_name.as_deref(),
+        "marketer",
+    )
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Return the created user (fetch from organization schema)
+    let user_uuid = user_id.parse::<uuid::Uuid>().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut user_args = sqlx::postgres::PgArguments::default();
+    user_args.add(user_uuid);
+
+    let user: User = state.database.fetch_one_in_schema(
+        &schema_name,
+        "SELECT * FROM users WHERE id = $1",
+        user_args,
+    )
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(ApiResponse::success(user)))
 }
 
-pub async fn logout_handler(
+pub async fn me_handler(
     State(state): State<AppState>,
-    authenticated_user: AuthenticatedUser,
-) -> Json<ApiResponse<serde_json::Value>> {
-    // In a real implementation, you might want to blacklist the token
-    // For now, we'll just return success as the client should discard the token
+    TypedHeader(Authorization(bearer)): TypedHeader<Authorization<Bearer>>,
+) -> Result<Json<ApiResponse<serde_json::Value>>, StatusCode> {
+    // Decode JWT
+    let token = bearer.token();
+    let decoding_key = DecodingKey::from_secret(state.config.jwt_secret.as_bytes());
+    let validation = Validation::new(Algorithm::HS256);
+    let token_data = decode::<Claims>(token, &decoding_key, &validation)
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
 
-    let response_data = json!({
-        "message": "Successfully logged out",
-        "user_id": authenticated_user.user.id
+    let claims = token_data.claims;
+
+    // Validate organization exists
+    let organization = state.database
+        .get_organization(&claims.org)
+        .await
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+
+    // Get user from org schema
+    let schema_name = state.database
+        .get_schema_for_organization(&claims.org)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let user_uuid = claims.sub.parse::<uuid::Uuid>().map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let mut args = sqlx::postgres::PgArguments::default();
+    args.add(user_uuid);
+    let user: User = state.database
+        .fetch_one_in_schema_with_args(&schema_name, "SELECT * FROM users WHERE id = $1", args)
+        .await
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+
+    let data = json!({
+        "user": user,
+        "organization": organization,
+        "permissions": {
+            "is_super_admin": matches!(claims.role, crate::models::UserRole::SuperAdmin),
+            "can_manage_organization": matches!(claims.role, crate::models::UserRole::SuperAdmin | crate::models::UserRole::AdminTier1 | crate::models::UserRole::OrganizationAdmin),
+            "can_create_campaigns": !matches!(claims.role, crate::models::UserRole::Viewer)
+        }
     });
+    Ok(Json(ApiResponse::success(data)))
+}
 
-    Json(ApiResponse::success(response_data))
+pub async fn logout_handler() -> Result<Json<ApiResponse<serde_json::Value>>, StatusCode> {
+    let response = json!({ "message": "Logged out" });
+    Ok(Json(ApiResponse::success(response)))
 }

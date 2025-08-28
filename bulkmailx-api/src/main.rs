@@ -1,16 +1,20 @@
 mod config;
 mod database;
 mod handlers;
+mod middleware;
 mod models;
 mod routes;
+mod services;
 mod utils;
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::Arc};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
     config::AppConfig,
     database::Database,
+    services::smtp::{SmtpService, SmtpConfig},
+    services::queue::QueueService,
     routes::create_router,
 };
 
@@ -40,14 +44,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let redis_connection = redis_client.get_multiplexed_async_connection().await?;
     tracing::info!("Redis connection established");
 
-    // Initialize NATS connection (placeholder for now)
-    // TODO: Re-enable when dependency conflicts are resolved
-    // let nats_client = async_nats::connect(&config.nats_url).await?;
-    // tracing::info!("NATS connection established");
-    let nats_client = None; // Placeholder
+    // Initialize SMTP service
+    let smtp_config = SmtpConfig {
+        host: std::env::var("SMTP_HOST").unwrap_or_else(|_| "mailcow-postfix".to_string()),
+        port: std::env::var("SMTP_PORT")
+            .unwrap_or_else(|_| "587".to_string())
+            .parse()
+            .unwrap_or(587),
+        username: std::env::var("SMTP_USERNAME").ok(),
+        password: std::env::var("SMTP_PASSWORD").ok(),
+        encryption: crate::services::smtp::SmtpEncryption::StartTls,
+        from_email: std::env::var("SMTP_FROM_EMAIL").unwrap_or_else(|_| "noreply@bulkmailx.local".to_string()),
+        from_name: std::env::var("SMTP_FROM_NAME").unwrap_or_else(|_| "BulkMailX".to_string()),
+    };
+
+    let smtp_service = Arc::new(SmtpService::new(smtp_config)?);
+    tracing::info!("SMTP service initialized");
+
+    // Test SMTP connection
+    if let Err(e) = smtp_service.test_connection().await {
+        tracing::warn!("SMTP connection test failed: {}", e);
+    }
+
+    // Initialize queue service (NATS disabled for now)
+    let queue_service = Arc::new(QueueService::new(
+        None,
+        smtp_service.clone(),
+        database.clone(),
+    ));
+
+    // Start background workers
+    if let Err(e) = queue_service.start_workers().await {
+        tracing::warn!("Failed to start background workers: {}", e);
+    }
 
     // Create the application router
-    let app = create_router(database, redis_connection, nats_client, config.clone());
+    let app = create_router(
+        database,
+        redis_connection,
+        config.clone(),
+        smtp_service,
+        queue_service,
+    );
 
     // Create the TCP listener
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));

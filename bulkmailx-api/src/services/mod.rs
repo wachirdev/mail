@@ -1,4 +1,5 @@
 pub mod email;
-pub mod campaign;
+pub mod smtp;
+pub mod queue;
 pub mod template;
 pub mod analytics;

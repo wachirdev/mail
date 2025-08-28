@@ -123,6 +123,15 @@ CREATE TABLE IF NOT EXISTS template_org.contacts (
     UNIQUE(email, list_id)
 );
 
+-- Template campaign_contact_lists table (links campaigns to contact lists)
+CREATE TABLE IF NOT EXISTS template_org.campaign_contact_lists (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    campaign_id UUID NOT NULL REFERENCES template_org.campaigns(id) ON DELETE CASCADE,
+    contact_list_id UUID NOT NULL REFERENCES template_org.contact_lists(id) ON DELETE CASCADE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE(campaign_id, contact_list_id)
+);
+
 -- Template campaign_sends table (tracks individual email sends)
 CREATE TABLE IF NOT EXISTS template_org.campaign_sends (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -175,6 +184,8 @@ CREATE INDEX IF NOT EXISTS idx_template_contacts_list_id ON template_org.contact
 CREATE INDEX IF NOT EXISTS idx_template_contacts_status ON template_org.contacts(status);
 CREATE INDEX IF NOT EXISTS idx_template_campaigns_status ON template_org.campaigns(status);
 CREATE INDEX IF NOT EXISTS idx_template_campaigns_created_by ON template_org.campaigns(created_by);
+CREATE INDEX IF NOT EXISTS idx_template_campaign_contact_lists_campaign_id ON template_org.campaign_contact_lists(campaign_id);
+CREATE INDEX IF NOT EXISTS idx_template_campaign_contact_lists_contact_list_id ON template_org.campaign_contact_lists(contact_list_id);
 CREATE INDEX IF NOT EXISTS idx_template_campaign_sends_campaign_id ON template_org.campaign_sends(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_template_campaign_sends_status ON template_org.campaign_sends(status);
 CREATE INDEX IF NOT EXISTS idx_template_analytics_events_campaign_id ON template_org.analytics_events(campaign_id);

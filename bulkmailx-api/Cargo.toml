@@ -20,13 +20,12 @@ sqlx = { version = "0.7", features = ["runtime-tokio", "postgres", "uuid", "chro
 # Redis
 redis = { version = "0.25", features = ["tokio-comp", "connection-manager"] }
 
-# Message Queue - temporarily disabled due to dependency conflicts
-# nats = "0.24"
-# async-nats = "0.24"
+# Message Queue (disabled for now; will re-enable later)
 
 # Authentication & Security
 jsonwebtoken = "9"
 bcrypt = "0.15"
+argon2 = "0.5"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 rand = "0.8"
 
@@ -65,6 +64,8 @@ regex = "1.10"
 lazy_static = "1.4"
 once_cell = "1.19"
 sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
 
 # Testing (dev dependencies)
 [dev-dependencies]

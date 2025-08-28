@@ -4,16 +4,20 @@ use axum::{
     middleware::Next,
     response::Response,
 };
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::async_trait;
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use chrono::{DateTime, Utc};
+use sqlx::Arguments;
 
 use crate::{
     models::{User, Organization, UserRole},
     routes::AppState,
 };
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
     pub sub: String, // user ID
     pub org: String, // organization ID
@@ -102,11 +106,15 @@ pub async fn auth_middleware(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let user_uuid = claims.sub.parse::<uuid::Uuid>().unwrap();
+    let mut args = sqlx::postgres::PgArguments::default();
+    args.add(user_uuid);
+
     let user: User = state.database
         .fetch_one_in_schema(
             &schema_name,
             "SELECT * FROM users WHERE id = $1",
-            (claims.sub.parse::<uuid::Uuid>().unwrap(),),
+            args,
         )
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -127,4 +135,21 @@ pub async fn auth_middleware(
     request.extensions_mut().insert(auth_user);
 
     Ok(next.run(request).await)
+}
+
+// Allow handlers to extract AuthenticatedUser directly if the middleware populated it
+#[async_trait]
+impl<S> FromRequestParts<S> for AuthenticatedUser
+where
+    S: Send + Sync,
+{
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<AuthenticatedUser>()
+            .cloned()
+            .ok_or(StatusCode::UNAUTHORIZED)
+    }
 }
