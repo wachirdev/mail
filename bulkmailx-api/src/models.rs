@@ -59,12 +59,13 @@ pub struct User {
     pub password_hash: Option<String>,
     pub first_name: Option<String>,
     pub last_name: Option<String>,
-    pub role: UserRole,
-    pub status: UserStatus,
-    pub email_verified: bool,
+    pub role: String,
+    pub status: String,
+    #[serde(default)]
+    pub email_verified: Option<bool>,
     pub last_login_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type)]

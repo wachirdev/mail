@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use sqlx::Arguments;
 
 use crate::{
-    models::{User, Organization, UserRole},
+    models::{User, Organization},
     routes::AppState,
 };
 
@@ -21,7 +21,7 @@ use crate::{
 pub struct Claims {
     pub sub: String, // user ID
     pub org: String, // organization ID
-    pub role: UserRole,
+    pub role: String,
     pub exp: i64,
     pub iat: i64,
 }
@@ -35,31 +35,31 @@ pub struct AuthenticatedUser {
 
 impl AuthenticatedUser {
     pub fn is_super_admin(&self) -> bool {
-        matches!(self.claims.role, UserRole::SuperAdmin)
+        self.claims.role == "super_admin"
     }
 
     pub fn is_admin_tier_1(&self) -> bool {
-        matches!(self.claims.role, UserRole::SuperAdmin | UserRole::AdminTier1)
+        self.claims.role == "super_admin" || self.claims.role == "admin_tier_1"
     }
 
     pub fn can_manage_organization(&self) -> bool {
-        matches!(self.claims.role, UserRole::SuperAdmin | UserRole::AdminTier1 | UserRole::OrganizationAdmin)
+        matches!(self.claims.role.as_str(), "super_admin" | "admin_tier_1" | "organization_admin")
     }
 
     pub fn can_create_campaigns(&self) -> bool {
-        !matches!(self.claims.role, UserRole::Viewer)
+        self.claims.role != "viewer"
     }
 
     pub fn can_manage_campaigns(&self) -> bool {
-        matches!(self.claims.role, UserRole::SuperAdmin | UserRole::AdminTier1 | UserRole::OrganizationAdmin | UserRole::User)
+        matches!(self.claims.role.as_str(), "super_admin" | "admin_tier_1" | "organization_admin" | "user" | "marketer")
     }
 
     pub fn can_manage_contacts(&self) -> bool {
-        matches!(self.claims.role, UserRole::SuperAdmin | UserRole::AdminTier1 | UserRole::OrganizationAdmin | UserRole::User)
+        matches!(self.claims.role.as_str(), "super_admin" | "admin_tier_1" | "organization_admin" | "user" | "marketer")
     }
 
     pub fn can_view_contacts(&self) -> bool {
-        !matches!(self.claims.role, UserRole::None)
+        self.claims.role != "none"
     }
 }
 
@@ -132,7 +132,7 @@ pub async fn auth_middleware(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Check if user is active
-    if !matches!(user.status, crate::models::UserStatus::Active) {
+    if user.status != "active" {
         return Err(StatusCode::UNAUTHORIZED);
     }
 

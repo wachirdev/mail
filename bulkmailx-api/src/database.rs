@@ -43,11 +43,15 @@ impl Database {
             }
         }
 
+        // Parse organization_id as UUID
+        let org_uuid = organization_id.parse::<uuid::Uuid>()
+            .context("Invalid organization ID format")?;
+
         // Query database
         let schema_name: (String,) = sqlx::query_as(
             "SELECT schema_name FROM system.organizations WHERE id = $1"
         )
-        .bind(organization_id)
+        .bind(org_uuid)
         .fetch_one(&self.pool)
         .await
         .context(format!("Failed to find organization with ID: {}", organization_id))?;
@@ -309,7 +313,7 @@ impl Database {
         admin_first_name: Option<&str>,
         admin_last_name: Option<&str>,
     ) -> Result<String> {
-        let organization_id: (String,) = sqlx::query_as(
+        let organization_id: (uuid::Uuid,) = sqlx::query_as(
             "SELECT system.create_organization($1, $2, $3, $4, $5)"
         )
         .bind(name)
@@ -321,15 +325,18 @@ impl Database {
         .await
         .context("Failed to create organization")?;
 
-        Ok(organization_id.0)
+        Ok(organization_id.0.to_string())
     }
 
     /// Validate that an organization exists and is active
     pub async fn validate_organization(&self, organization_id: &str) -> Result<bool> {
+        let org_uuid = organization_id.parse::<uuid::Uuid>()
+            .context("Invalid organization ID format")?;
+        
         let result: (bool,) = sqlx::query_as(
             "SELECT COUNT(*) > 0 FROM system.organizations WHERE id = $1 AND status = 'active'"
         )
-        .bind(organization_id)
+        .bind(org_uuid)
         .fetch_one(&self.pool)
         .await
         .context("Failed to validate organization")?;
@@ -339,10 +346,13 @@ impl Database {
 
     /// Get organization details
     pub async fn get_organization(&self, organization_id: &str) -> Result<super::models::Organization> {
+        let org_uuid = organization_id.parse::<uuid::Uuid>()
+            .context("Invalid organization ID format")?;
+        
         let org = sqlx::query_as::<_, super::models::Organization>(
             "SELECT * FROM system.organizations WHERE id = $1"
         )
-        .bind(organization_id)
+        .bind(org_uuid)
         .fetch_one(&self.pool)
         .await
         .context("Failed to get organization details")?;
@@ -352,14 +362,14 @@ impl Database {
 
     /// Find user by email in the system.users table
     pub async fn find_user_by_email(&self, email: &str) -> Result<Option<(String, String, String)>, anyhow::Error> {
-        let result: Option<(String, String, String)> = sqlx::query_as(
+        let result: Option<(uuid::Uuid, String, uuid::Uuid)> = sqlx::query_as(
             "SELECT id, password_hash, organization_id FROM system.users WHERE email = $1 AND status = 'active'"
         )
         .bind(email)
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(result)
+        Ok(result.map(|(id, pass, org)| (id.to_string(), pass, org.to_string())))
     }
 
     /// Create a new user in the system.users table
@@ -371,7 +381,10 @@ impl Database {
         last_name: Option<&str>,
         organization_id: &str,
     ) -> Result<String, anyhow::Error> {
-        let user_id = sqlx::query_scalar(
+        let org_uuid = organization_id.parse::<uuid::Uuid>()
+            .context("Invalid organization ID format")?;
+        
+        let user_id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO system.users (email, password_hash, first_name, last_name, organization_id, role, status)
              VALUES ($1, $2, $3, $4, $5, 'marketer', 'active')
              RETURNING id"
@@ -380,11 +393,11 @@ impl Database {
         .bind(password_hash)
         .bind(first_name)
         .bind(last_name)
-        .bind(organization_id)
+        .bind(org_uuid)
         .fetch_one(&self.pool)
         .await?;
 
-        Ok(user_id)
+        Ok(user_id.to_string())
     }
 
     /// Create user in organization schema

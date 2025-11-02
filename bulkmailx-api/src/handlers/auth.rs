@@ -23,55 +23,119 @@ use uuid::Uuid;
 pub async fn login_handler(
     State(state): State<AppState>,
     Json(login_req): Json<LoginRequest>,
-) -> Result<Json<ApiResponse<AuthResponse>>, StatusCode> {
+) -> Result<Json<ApiResponse<AuthResponse>>, (StatusCode, Json<ApiResponse<String>>)> {
+    tracing::info!("Login attempt for email: {}", login_req.email);
+    
     // Find user in system.users table
     let system_user = match state.database.find_user_by_email(&login_req.email).await {
-        Ok(Some(user)) => user,
-        Ok(None) => return Err(StatusCode::UNAUTHORIZED),
-        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Ok(Some(user)) => {
+            tracing::info!("User found: {}", login_req.email);
+            user
+        },
+        Ok(None) => {
+            tracing::warn!("Login failed: User not found - {}", login_req.email);
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(ApiResponse::error("Invalid email or password".to_string()))
+            ));
+        },
+        Err(e) => {
+            tracing::error!("Database error finding user: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Database error occurred".to_string()))
+            ));
+        }
     };
 
     let (user_id, password_hash, organization_id) = system_user;
 
     // Verify password
-    let parsed_hash = PasswordHash::new(&password_hash).unwrap();
+    let parsed_hash = match PasswordHash::new(&password_hash) {
+        Ok(hash) => hash,
+        Err(e) => {
+            tracing::error!("Invalid password hash format: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Invalid password hash".to_string()))
+            ));
+        }
+    };
+    
     let is_valid_password = Argon2::default()
         .verify_password(login_req.password.as_bytes(), &parsed_hash)
         .is_ok();
 
     if !is_valid_password {
-        return Err(StatusCode::UNAUTHORIZED);
+        tracing::warn!("Login failed: Invalid password for user {}", login_req.email);
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ApiResponse::error("Invalid email or password".to_string()))
+        ));
     }
 
     // Get organization details
-    let organization = state.database
-        .get_organization(&organization_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let organization = match state.database.get_organization(&organization_id).await {
+        Ok(org) => org,
+        Err(e) => {
+            tracing::error!("Failed to get organization {}: {:?}", organization_id, e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Failed to retrieve organization".to_string()))
+            ));
+        }
+    };
 
     // Get schema name for the organization
-    let schema_name = state.database
-        .get_schema_for_organization(&organization_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let schema_name = match state.database.get_schema_for_organization(&organization_id).await {
+        Ok(schema) => schema,
+        Err(e) => {
+            tracing::error!("Failed to get schema for organization {}: {:?}", organization_id, e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Failed to retrieve organization schema".to_string()))
+            ));
+        }
+    };
 
     // Get user details from organization schema
-    let user_uuid = user_id.parse::<uuid::Uuid>().unwrap();
+    let user_uuid = match user_id.parse::<uuid::Uuid>() {
+        Ok(uuid) => uuid,
+        Err(e) => {
+            tracing::error!("Invalid user UUID {}: {:?}", user_id, e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Invalid user ID format".to_string()))
+            ));
+        }
+    };
     let mut args = sqlx::postgres::PgArguments::default();
     args.add(user_uuid);
 
-    let user: User = state.database
+    let user: User = match state.database
         .fetch_one_in_schema_with_args(
             &schema_name,
             "SELECT * FROM users WHERE id = $1",
             args,
         )
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .await {
+        Ok(user) => user,
+        Err(e) => {
+            tracing::error!("Failed to fetch user from org schema: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Failed to retrieve user details".to_string()))
+            ));
+        }
+    };
 
     // Check if user is active
-    if !matches!(user.status, crate::models::UserStatus::Active) {
-        return Err(StatusCode::UNAUTHORIZED);
+    if user.status != "active" {
+        tracing::warn!("Login attempt for inactive user: {}", login_req.email);
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ApiResponse::error("User account is not active".to_string()))
+        ));
     }
 
     // Generate JWT token
@@ -86,12 +150,22 @@ pub async fn login_handler(
 
     let header = Header::new(Algorithm::HS256);
     let encoding_key = EncodingKey::from_secret(state.config.jwt_secret.as_bytes());
-    let token = encode(&header, &claims, &encoding_key)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let token = match encode(&header, &claims, &encoding_key) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::error!("Failed to generate JWT token: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Failed to generate authentication token".to_string()))
+            ));
+        }
+    };
 
     // Update last login
     let _ = state.database.update_last_login(&schema_name, &user_id).await;
 
+    tracing::info!("Login successful for user: {}", login_req.email);
+    
     let auth_response = AuthResponse {
         token,
         user,
@@ -105,24 +179,48 @@ pub async fn login_handler(
 pub async fn register_handler(
     State(state): State<AppState>,
     Json(register_req): Json<CreateUserRequest>,
-) -> Result<Json<ApiResponse<User>>, StatusCode> {
+) -> Result<Json<ApiResponse<serde_json::Value>>, (StatusCode, Json<ApiResponse<String>>)> {
+    tracing::info!("Registration attempt for email: {}", register_req.email);
+    
     // Validate request
     if register_req.email.trim().is_empty() || register_req.password.trim().is_empty() {
-        return Err(StatusCode::BAD_REQUEST);
+        tracing::warn!("Registration failed: Empty email or password");
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::error("Email and password are required".to_string()))
+        ));
     }
 
     // Check if user already exists
     let existing_user = state.database.find_user_by_email(&register_req.email).await;
     match existing_user {
-        Ok(Some(_)) => return Err(StatusCode::CONFLICT),
+        Ok(Some(_)) => {
+            tracing::warn!("Registration failed: User already exists - {}", register_req.email);
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiResponse::error("User with this email already exists".to_string()))
+            ));
+        },
         Ok(None) => {},
-        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(e) => {
+            tracing::error!("Database error checking existing user: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Database error occurred".to_string()))
+            ));
+        }
     }
 
     // Determine organization ID: allow UUID, domain, schema_name, or name
     let organization_input = match &register_req.organization_id {
         Some(org) => org.clone(),
-        None => return Err(StatusCode::BAD_REQUEST),
+        None => {
+            tracing::warn!("Registration failed: No organization provided");
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ApiResponse::error("Organization ID is required".to_string()))
+            ));
+        }
     };
 
     // Resolve to a valid organization UUID string, or create the org if not found
@@ -130,13 +228,21 @@ pub async fn register_handler(
         organization_input
     } else {
         // Try lookup by domain, schema_name, or name
-        let found: Option<Uuid> = sqlx::query_scalar(
+        let found: Option<Uuid> = match sqlx::query_scalar(
             "SELECT id FROM system.organizations WHERE domain = $1 OR schema_name = $1 OR name = $1 LIMIT 1"
         )
         .bind(&organization_input)
         .fetch_optional(&state.database.pool)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .await {
+            Ok(result) => result,
+            Err(e) => {
+                tracing::error!("Database error looking up organization: {:?}", e);
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiResponse::error("Failed to look up organization".to_string()))
+                ));
+            }
+        };
 
         if let Some(id) = found { id.to_string() } else {
             // Create organization on-the-fly for self-serve signup
@@ -169,49 +275,101 @@ pub async fn register_handler(
             let admin_first = Some("Admin");
             let admin_last = Some("User");
 
-            let created_org_id = state
+            tracing::info!("Creating new organization: {}", organization_input);
+            let created_org_id = match state
                 .database
                 .create_organization(&organization_input, &domain, &admin_email, admin_first, admin_last)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                .await {
+                Ok(id) => {
+                    tracing::info!("Organization created successfully: {}", id);
+                    id
+                },
+                Err(e) => {
+                    tracing::error!("Failed to create organization: {:?}", e);
+                    return Err((
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ApiResponse::error(format!("Failed to create organization: {}", e)))
+                    ));
+                }
+            };
 
             created_org_id
         }
     };
 
     // Validate organization exists
-    let org_valid = state.database.validate_organization(&organization_id).await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let org_valid = match state.database.validate_organization(&organization_id).await {
+        Ok(valid) => valid,
+        Err(e) => {
+            tracing::error!("Failed to validate organization: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Failed to validate organization".to_string()))
+            ));
+        }
+    };
 
     if !org_valid {
-        return Err(StatusCode::BAD_REQUEST);
+        tracing::warn!("Registration failed: Invalid organization {}", organization_id);
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::error("Invalid organization".to_string()))
+        ));
     }
 
     // Hash password
+    tracing::debug!("Hashing password for user: {}", register_req.email);
     let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
-    let password_hash = argon2
-        .hash_password(register_req.password.as_bytes(), &salt)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .to_string();
+    let password_hash = match argon2.hash_password(register_req.password.as_bytes(), &salt) {
+        Ok(hash) => hash.to_string(),
+        Err(e) => {
+            tracing::error!("Failed to hash password: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Failed to hash password".to_string()))
+            ));
+        }
+    };
 
     // Create user in system.users table
-    let user_id = state.database.create_system_user(
+    tracing::info!("Creating system user: {}", register_req.email);
+    let user_id = match state.database.create_system_user(
         &register_req.email,
         &password_hash,
         register_req.first_name.as_deref(),
         register_req.last_name.as_deref(),
         &organization_id,
     )
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .await {
+        Ok(id) => {
+            tracing::info!("System user created: {}", id);
+            id
+        },
+        Err(e) => {
+            tracing::error!("Failed to create system user: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error(format!("Failed to create user: {}", e)))
+            ));
+        }
+    };
 
     // Get organization schema name
-    let schema_name = state.database.get_schema_for_organization(&organization_id).await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let schema_name = match state.database.get_schema_for_organization(&organization_id).await {
+        Ok(schema) => schema,
+        Err(e) => {
+            tracing::error!("Failed to get organization schema: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error("Failed to get organization schema".to_string()))
+            ));
+        }
+    };
 
     // Create user in organization schema
-    state.database.create_organization_user(
+    tracing::info!("Creating organization user in schema: {}", schema_name);
+    match state.database.create_organization_user(
         &schema_name,
         &user_id,
         &register_req.email,
@@ -219,23 +377,27 @@ pub async fn register_handler(
         register_req.last_name.as_deref(),
         "marketer",
     )
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .await {
+        Ok(_) => tracing::info!("Organization user created successfully"),
+        Err(e) => {
+            tracing::error!("Failed to create organization user: {:?}", e);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::error(format!("Failed to create organization user: {}", e)))
+            ));
+        }
+    };
 
-    // Return the created user (fetch from organization schema)
-    let user_uuid = user_id.parse::<uuid::Uuid>().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mut user_args = sqlx::postgres::PgArguments::default();
-    user_args.add(user_uuid);
-
-    let user: User = state.database.fetch_one_in_schema_with_args(
-        &schema_name,
-        "SELECT * FROM users WHERE id = $1",
-        user_args,
-    )
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(ApiResponse::success(user)))
+    tracing::info!("Registration successful for user: {}", register_req.email);
+    
+    let response = json!({
+        "message": "Registration successful. Please login to continue.",
+        "user_id": user_id,
+        "email": register_req.email,
+        "organization_id": organization_id
+    });
+    
+    Ok(Json(ApiResponse::success(response)))
 }
 
 pub async fn me_handler(
@@ -275,9 +437,9 @@ pub async fn me_handler(
         "user": user,
         "organization": organization,
         "permissions": {
-            "is_super_admin": matches!(claims.role, crate::models::UserRole::SuperAdmin),
-            "can_manage_organization": matches!(claims.role, crate::models::UserRole::SuperAdmin | crate::models::UserRole::AdminTier1 | crate::models::UserRole::OrganizationAdmin),
-            "can_create_campaigns": !matches!(claims.role, crate::models::UserRole::Viewer)
+            "is_super_admin": claims.role == "super_admin",
+            "can_manage_organization": matches!(claims.role.as_str(), "super_admin" | "admin_tier_1" | "organization_admin"),
+            "can_create_campaigns": claims.role != "viewer"
         }
     });
     Ok(Json(ApiResponse::success(data)))

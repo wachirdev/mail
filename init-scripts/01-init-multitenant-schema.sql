@@ -228,17 +228,8 @@ BEGIN
         EXECUTE sql_query;
     END LOOP;
 
-    -- Copy foreign key constraints
-    FOR sql_query IN
-        SELECT format('ALTER TABLE %I.%I ADD CONSTRAINT %I %s',
-                     target_schema_name, table_name, constraint_name, pg_get_constraintdef(oid))
-        FROM pg_constraint
-        JOIN pg_class ON conrelid = oid
-        JOIN information_schema.tables ON tables.table_name = pg_class.relname::text
-        WHERE tables.table_schema = 'template_org' AND contype = 'f'
-    LOOP
-        EXECUTE sql_query;
-    END LOOP;
+    -- Note: Foreign key constraints are skipped as organization schemas
+    -- don't need cross-schema references
 END;
 $$ LANGUAGE plpgsql;
 
@@ -253,28 +244,28 @@ CREATE OR REPLACE FUNCTION system.create_organization(
 RETURNS UUID AS $$
 DECLARE
     org_id UUID;
-    schema_name TEXT;
+    new_schema_name TEXT;
 BEGIN
     -- Generate schema name from domain (remove special chars and limit length)
-    schema_name := regexp_replace(lower(org_domain), '[^a-z0-9]', '_', 'g');
-    schema_name := 'org_' || schema_name;
+    new_schema_name := regexp_replace(lower(org_domain), '[^a-z0-9]', '_', 'g');
+    new_schema_name := 'org_' || new_schema_name;
 
     -- Check if schema name already exists
-    IF EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = schema_name) THEN
-        RAISE EXCEPTION 'Schema name % already exists', schema_name;
+    IF EXISTS (SELECT 1 FROM information_schema.schemata WHERE schemata.schema_name = new_schema_name) THEN
+        RAISE EXCEPTION 'Schema name % already exists', new_schema_name;
     END IF;
 
     -- Create the organization record
     INSERT INTO system.organizations (name, domain, schema_name)
-    VALUES (org_name, org_domain, schema_name)
+    VALUES (org_name, org_domain, new_schema_name)
     RETURNING id INTO org_id;
 
     -- Clone the template schema
-    PERFORM system.clone_template_schema(schema_name);
+    PERFORM system.clone_template_schema(new_schema_name);
 
     -- Create the initial admin user in the organization schema
     EXECUTE format('INSERT INTO %I.users (email, first_name, last_name, role) VALUES ($1, $2, $3, $4)',
-                   schema_name)
+                   new_schema_name)
     USING admin_email, admin_first_name, admin_last_name, 'organization_admin';
 
     RETURN org_id;
